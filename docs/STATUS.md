@@ -23,7 +23,7 @@ Atualizado em 17/12/2026 (Fase 2). Legenda: **✅** completo e verificado · **�
 | Explorar | ✅ | Categorias disparam busca real; curadoria local sobre resultados oficiais; filtros persistidos |
 | Busca | ✅ | Debounce, paginação oficial, canais reais, filtros, quota com mensagem |
 | Player próprio | ✅ | Clipe demo local, seek, ±10 s, velocidade, tela cheia, legendas quando disponíveis |
-| Player YouTube oficial | ✅ código / ⛔ ao vivo | WebView com embed oficial, Referer e `origin`, fallback "Abrir no YouTube"; sem rede/chave real neste ambiente |
+| Player YouTube oficial | ✅ código / ⛔ ao vivo | WebView com embed oficial, Referer e `origin`, fallback "Abrir no YouTube"; sem rede/chave real neste ambiente. O embed é autocontido: eventos de reprodução não são propagados ao app para retomada de progresso |
 | Miniaturas e canais reais | ✅ | URL oficial com fallback para arte procedural e monograma |
 | Mind AI (7 fluxos) | ✅ modo local / ⛔ provedor | Resumo, mapa, chat, explicar, quiz, aplicar, comparar; análise de metadados rotulada |
 | Biblioteca | ✅ | Salvos, histórico, resumos, mapas, anotações, conceitos, coleções |
@@ -106,6 +106,7 @@ Regra aplicada no núcleo, na API e no app:
 - APK assinado para loja (o atual usa debug keystore).
 - RLS do Supabase (sem projeto/CLI).
 - Sincronização automática app↔servidor da biblioteca/economia.
+- Eventos de reprodução do embed do YouTube (play/pause/tempo) para retomar progresso dentro do app.
 - `expo-doctor`: 19/20. Única pendência: `react` 19.3.1 em vez de 19.3.0 (patch esperado pelo SDK 58); uma cópia única de React foi preferida a uma duplicata nativa.
 
 ## 8. Credenciais necessárias
