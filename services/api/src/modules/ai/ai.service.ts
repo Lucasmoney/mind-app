@@ -1,0 +1,387 @@
+import { randomUUID } from 'node:crypto';
+import {
+  parseApplyTodayPlan,
+  parseChatAnswer,
+  parseCompareResult,
+  parseMindMapDraft,
+  parseQuizDraft,
+  parseSummaryContent,
+  transcriptIsUsable,
+  type AiTask,
+  type ChatAnswer,
+  type CompareResult,
+  type MindMapDraft,
+  type QuizDraft,
+  type SummaryContent,
+  type Transcript,
+  type Validation,
+} from '@mind/core';
+import { AppError, notFound, serviceUnavailable, unprocessable, upstreamError } from '../../lib/errors.js';
+import { requireOwned } from '../../lib/ownership.js';
+import { startOfUtcDay } from '../../lib/time.js';
+import { AI_SETUP_HINT } from '../../providers/ai/index.js';
+import { AiProviderError, type AiProvider } from '../../providers/ai/types.js';
+import { toCoreMindMap } from '../library/library.service.js';
+import { toCoreQuiz } from '../quiz/quiz.service.js';
+import { toCoreTranscript } from '../transcripts/transcripts.service.js';
+import {
+  SYSTEM_ANALYST,
+  SYSTEM_TUTOR,
+  applyTodayPrompt,
+  chatPrompt,
+  comparePrompt,
+  explainPrompt,
+  mindMapPrompt,
+  quizPrompt,
+  summaryPrompt,
+} from './ai.prompts.js';
+import type { AiRepository } from './ai.repository.js';
+import type {
+  ApplyTodayBody,
+  ChatBody,
+  CompareBody,
+  ExplainBody,
+  InlineTranscript,
+  MindMapBody,
+  QuizBody,
+  SummaryBody,
+} from './ai.schemas.js';
+
+/** Model output is untrusted text: pull the first JSON object out of it. */
+export function extractJson(text: string): unknown | null {
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(trimmed.slice(start, end + 1)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+export interface AiServiceDeps {
+  provider: AiProvider | null;
+  repository: AiRepository;
+  now?: () => Date;
+}
+
+type ConversationView = NonNullable<Awaited<ReturnType<AiRepository['findConversation']>>>;
+
+export function createAiService(deps: AiServiceDeps) {
+  const now = deps.now ?? (() => new Date());
+
+  function ensureProvider(): AiProvider {
+    if (!deps.provider) {
+      throw serviceUnavailable('provider_not_configured', 'Nenhum provedor de IA está configurado no servidor.', {
+        setupHint: AI_SETUP_HINT,
+      });
+    }
+    return deps.provider;
+  }
+
+  async function ensureVideo(videoId: string): Promise<void> {
+    if (!(await deps.repository.findVideo(videoId))) throw notFound('Vídeo');
+  }
+
+  async function resolveTranscript(
+    userId: string,
+    videoId: string,
+    inline?: InlineTranscript,
+  ): Promise<Transcript> {
+    if (inline) {
+      const transcript: Transcript = {
+        videoId,
+        source: 'user_provided',
+        ...(inline.language ? { language: inline.language } : {}),
+        segments: inline.segments,
+      };
+      if (!transcriptIsUsable(transcript)) {
+        throw unprocessable('transcript_unavailable', 'A transcrição enviada está vazia.');
+      }
+      return transcript;
+    }
+    const stored = await deps.repository.findTranscript(userId, videoId);
+    if (stored) {
+      const transcript = toCoreTranscript(stored);
+      if (transcriptIsUsable(transcript)) return transcript;
+    }
+    throw unprocessable(
+      'transcript_unavailable',
+      'Transcrição indisponível para este vídeo. Envie um SRT/VTT em POST /v1/transcripts ou inclua a transcrição na requisição.',
+      {
+        setupHint:
+          'O download oficial de legendas do YouTube exige OAuth do dono do vídeo; o MIND não baixa legendas de terceiros.',
+      },
+    );
+  }
+
+  async function complete(
+    userId: string,
+    task: AiTask,
+    request: { system: string; prompt: string; json?: boolean; maxOutputTokens?: number },
+  ) {
+    const provider = ensureProvider();
+    try {
+      const completion = await provider.complete(request);
+      await deps.repository.saveUsage({
+        userId,
+        task,
+        provider: completion.provider,
+        model: completion.model,
+        inputTokens: completion.inputTokens,
+        outputTokens: completion.outputTokens,
+        status: 'ok',
+      });
+      return completion;
+    } catch (error) {
+      if (error instanceof AiProviderError) {
+        await deps.repository.saveUsage({
+          userId,
+          task,
+          provider: provider.id,
+          model: provider.model,
+          status: error.statusCode === 429 ? 'rate_limited' : 'error',
+          errorCode: String(error.statusCode),
+        });
+        if (error.statusCode === 429) {
+          throw new AppError(429, 'rate_limited', 'O provedor de IA limitou a taxa de requisições. Tente novamente em instantes.');
+        }
+        throw upstreamError('O provedor de IA não respondeu como esperado. Tente novamente.', {
+          retryable: error.retryable,
+        });
+      }
+      throw error;
+    }
+  }
+
+  function parseModelJson<T>(text: string, parser: (value: unknown) => Validation<T>): T {
+    const raw = extractJson(text);
+    if (raw === null) {
+      throw new AppError(502, 'invalid_model_output', 'O modelo não retornou um JSON válido.');
+    }
+    const result = parser(raw);
+    if (!result.ok) {
+      throw new AppError(502, 'invalid_model_output', `Saída do modelo inválida: ${result.error}`);
+    }
+    return result.value;
+  }
+
+  async function summary(userId: string, input: SummaryBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const completion = await complete(userId, 'summary', {
+      system: SYSTEM_ANALYST,
+      prompt: summaryPrompt(input.mode, transcript),
+      json: true,
+      maxOutputTokens: 3000,
+    });
+    const content = parseModelJson<SummaryContent>(completion.text, parseSummaryContent);
+    const saved = input.save
+      ? await deps.repository.saveSummary({
+          userId,
+          videoId: input.videoId,
+          mode: input.mode,
+          content,
+          provider: completion.provider,
+          model: completion.model,
+          basedOnTranscript: true,
+          transcriptSource: transcript.source,
+        })
+      : null;
+    return {
+      id: saved?.id ?? null,
+      videoId: input.videoId,
+      mode: input.mode,
+      content,
+      provider: completion.provider,
+      model: completion.model,
+      basedOnTranscript: true,
+      transcriptSource: transcript.source,
+      createdAt: (saved?.createdAt ?? now()).toISOString(),
+    };
+  }
+
+  async function explain(userId: string, input: ExplainBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const completion = await complete(userId, 'explain', {
+      system: SYSTEM_TUTOR,
+      prompt: explainPrompt(input.concept, input.style, transcript),
+      maxOutputTokens: 1500,
+    });
+    return {
+      videoId: input.videoId,
+      concept: input.concept,
+      style: input.style,
+      answer: completion.text.trim(),
+      provider: completion.provider,
+      model: completion.model,
+    };
+  }
+
+  async function chat(userId: string, input: ChatBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+
+    let conversation: ConversationView | null = input.conversationId
+      ? requireOwned(await deps.repository.findConversation(userId, input.conversationId), userId, 'Conversa')
+      : null;
+    if (!conversation) {
+      const created = await deps.repository.createConversation(userId, {
+        videoId: input.videoId,
+        title: input.question.slice(0, 80),
+      });
+      conversation = { ...created, messages: [] };
+    }
+
+    const history = conversation.messages
+      .filter((message) => message.role !== 'system')
+      .slice(-10)
+      .map((message) => ({ role: message.role as 'user' | 'assistant', content: message.content }));
+
+    const completion = await complete(userId, 'chat', {
+      system: SYSTEM_TUTOR,
+      prompt: chatPrompt(input.question, history, transcript),
+      json: true,
+      maxOutputTokens: 1200,
+    });
+    const answer = parseModelJson<ChatAnswer>(completion.text, parseChatAnswer);
+
+    await deps.repository.appendMessage(conversation.id, { role: 'user', content: input.question });
+    await deps.repository.appendMessage(conversation.id, {
+      role: 'assistant',
+      content: answer.answer,
+      references: answer.references,
+    });
+
+    return { conversationId: conversation.id, answer };
+  }
+
+  async function getConversation(userId: string, id: string) {
+    const conversation = requireOwned(await deps.repository.findConversation(userId, id), userId, 'Conversa');
+    return {
+      id: conversation.id,
+      videoId: conversation.videoId,
+      title: conversation.title,
+      createdAt: conversation.createdAt.toISOString(),
+      messages: conversation.messages.map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: message.content,
+        references: message.references ?? null,
+        createdAt: message.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async function mindMap(userId: string, input: MindMapBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const completion = await complete(userId, 'mindmap', {
+      system: SYSTEM_ANALYST,
+      prompt: mindMapPrompt(transcript),
+      json: true,
+      maxOutputTokens: 2000,
+    });
+    const draft = parseModelJson<MindMapDraft>(completion.text, parseMindMapDraft);
+
+    // The model's ids are only unique inside one draft: remap them so two maps
+    // can never collide on a primary key like "root".
+    const idMap = new Map(draft.nodes.map((node) => [node.id, randomUUID()]));
+    const nodes = draft.nodes.map((node) => ({
+      id: idMap.get(node.id)!,
+      label: node.label,
+      ...(node.parentId && idMap.has(node.parentId) ? { parentId: idMap.get(node.parentId)! } : {}),
+    }));
+    const edges = draft.edges.map((edge) => ({
+      id: randomUUID(),
+      from: idMap.get(edge.from) ?? edge.from,
+      to: idMap.get(edge.to) ?? edge.to,
+      ...(edge.label ? { label: edge.label } : {}),
+    }));
+
+    const row = await deps.repository.createMindMap(userId, {
+      title: draft.title,
+      videoId: input.videoId,
+      edges,
+      nodes,
+    });
+    return toCoreMindMap(row);
+  }
+
+  async function quiz(userId: string, input: QuizBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const completion = await complete(userId, 'quiz', {
+      system: SYSTEM_ANALYST,
+      prompt: quizPrompt(transcript),
+      json: true,
+      maxOutputTokens: 2500,
+    });
+    const draft = parseModelJson<QuizDraft>(completion.text, parseQuizDraft);
+    const row = await deps.repository.createQuiz(userId, {
+      title: draft.title,
+      videoId: input.videoId,
+      questions: draft.questions,
+    });
+    return toCoreQuiz(row);
+  }
+
+  async function applyToday(userId: string, input: ApplyTodayBody) {
+    await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const completion = await complete(userId, 'apply_today', {
+      system: SYSTEM_ANALYST,
+      prompt: applyTodayPrompt(transcript),
+      json: true,
+      maxOutputTokens: 1200,
+    });
+    return parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, input.videoId));
+  }
+
+  async function compare(userId: string, input: CompareBody) {
+    const transcripts: Transcript[] = [];
+    for (const videoId of input.videoIds) {
+      await ensureVideo(videoId);
+      const provided = input.transcripts?.find((item) => item.videoId === videoId);
+      transcripts.push(await resolveTranscript(userId, videoId, provided));
+    }
+    const completion = await complete(userId, 'compare', {
+      system: SYSTEM_ANALYST,
+      prompt: comparePrompt(transcripts, input.question),
+      json: true,
+      maxOutputTokens: 2500,
+    });
+    return parseModelJson<CompareResult>(completion.text, parseCompareResult);
+  }
+
+  async function usage(userId: string) {
+    const since = startOfUtcDay(now());
+    const [today, recent] = await Promise.all([
+      deps.repository.usageToday(userId, since),
+      deps.repository.listUsage(userId, 20),
+    ]);
+    return {
+      today: {
+        requests: today._count._all,
+        inputTokens: today._sum.inputTokens ?? 0,
+        outputTokens: today._sum.outputTokens ?? 0,
+      },
+      recent: recent.map((row) => ({
+        id: row.id,
+        task: row.task,
+        provider: row.provider,
+        model: row.model,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        status: row.status,
+        createdAt: row.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  return { summary, explain, chat, getConversation, mindMap, quiz, applyToday, compare, usage };
+}
+
+export type AiService = ReturnType<typeof createAiService>;

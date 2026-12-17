@@ -1,0 +1,26 @@
+name: mind-api
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: mind-postgres
+    restart: unless-stopped
+    ports:
+      - '5432:5432'
+    environment:
+      # Credenciais locais de desenvolvimento apenas. Nunca reutilize em produção.
+      POSTGRES_USER: mind
+      POSTGRES_PASSWORD: mind
+      POSTGRES_DB: mind
+    volumes:
+      - mind_pgdata:/var/lib/postgresql/data
+      - ./docker/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U mind -d mind']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  mind_pgdata:

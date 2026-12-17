@@ -1,0 +1,39 @@
+{
+  "name": "@mind/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MIND API — Fastify + Prisma + PostgreSQL",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run test/integration",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/rate-limit": "^11.3.0",
+    "@mind/core": "*",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "argon2": "^0.45.3",
+    "fastify": "^5.12.10",
+    "pg": "^8.16.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.16.0",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "vitest": "^4.0.0"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "mind",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MIND — menos distrações, mais conhecimento, mais ação.",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "mobile": "npm run start -w @mind/mobile",
+    "api": "npm run dev -w @mind/api",
+    "db:up": "docker compose -f services/api/docker-compose.yml up -d",
+    "db:down": "docker compose -f services/api/docker-compose.yml down"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
