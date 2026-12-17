@@ -78,7 +78,7 @@ Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** par
 | `npm run typecheck -w @mind/core` | ✅ |
 | `npm run typecheck -w @mind/api` | ✅ |
 | `npx tsc --noEmit` em `apps/mobile` (com `noUnusedLocals`) | ✅ |
-| `npx expo export --platform android` | ✅ bundle de 6,1 MB |
+| `npx expo export --platform android` | ✅ bundle Android gerado pelo Metro |
 | `npm run test -w @mind/api` em Postgres real | ✅ 69/69 |
 
 ## 6. O que não foi possível verificar aqui

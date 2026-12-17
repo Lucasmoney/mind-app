@@ -46,7 +46,7 @@ No `apps/mobile/.env`, em dispositivo físico use o IP da sua máquina (`http://
 npm run db:up
 
 # 2. Schema e dados de demonstração
-npm run db:migrate -w @mind/api
+npm run db:deploy -w @mind/api
 npm run db:seed -w @mind/api
 
 # 3. API (http://localhost:3000)
@@ -68,9 +68,10 @@ npm test
 
 # API com Postgres real
 docker compose -f services/api/docker-compose.yml up -d
-$env:TEST_DATABASE_URL="postgresql://mind:mind@localhost:5432/mind_test?schema=public"
-$env:DATABASE_URL="postgresql://mind:mind@localhost:5432/mind?schema=public"
+$env:DATABASE_URL="postgresql://mind:mind@localhost:5432/mind_test?schema=public"
 npx prisma migrate deploy --schema services/api/prisma/schema.prisma
+Remove-Item Env:DATABASE_URL
+$env:TEST_DATABASE_URL="postgresql://mind:mind@localhost:5432/mind_test?schema=public"
 npm run test -w @mind/api
 
 # Tipos
