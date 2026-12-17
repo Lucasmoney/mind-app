@@ -10,6 +10,7 @@ Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** par
 - API Fastify/Prisma/Postgres com **69 testes** (41 unitários + 28 de integração em Postgres real).
 - **147 testes passando** em uma execução com banco; sem banco, **119 passam e 28 são pulados** (nunca simulados).
 - Bundle Android do app compila com Metro.
+- APK Android arm64 de release gerado localmente (38,9 MB, assinado com debug keystore).
 - Typecheck limpo no app, no core e na API.
 - Nenhuma verificação em dispositivo físico/emulador neste ambiente.
 
@@ -79,13 +80,14 @@ Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** par
 | `npm run typecheck -w @mind/api` | ✅ |
 | `npx tsc --noEmit` em `apps/mobile` (com `noUnusedLocals`) | ✅ |
 | `npx expo export --platform android` | ✅ bundle Android gerado pelo Metro |
+| `gradlew assembleRelease` (arm64, caminho curto no Windows) | ✅ APK de release gerado e assinado com debug keystore |
 | `npm run test -w @mind/api` em Postgres real | ✅ 69/69 |
 
 ## 6. O que não foi possível verificar aqui
 
 - Execução em Android/iOS real ou emulador (não há emulador/JDK configurado neste ambiente).
 - Reprodução real do embed do YouTube e chamadas reais de IA (sem chaves/rede).
-- Geração de APK/IPA (sem credenciais Expo/Apple/Google; instruções em `README.md`).
+- IPA de iOS (exige macOS/Xcode ou build EAS com conta Apple). O APK Android arm64 foi gerado, mas assinado com debug keystore: não serve para loja.
 - RLS do Supabase (sem projeto/CLI).
 - Sincronização automática app↔servidor.
 - `expo-doctor`: 19/20 verificações. A única pendência é `react` 19.3.1 em vez de 19.3.0 (patch esperado pelo SDK 58). Preferimos uma única cópia de React a uma duplicata nativa; revalidar em dispositivo.

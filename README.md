@@ -104,6 +104,17 @@ npx eas-cli@latest build --platform ios --profile preview
 
 `apps/mobile/eas.json` já traz os perfis `development`, `preview` e `production`.
 
+### APK já gerado
+
+`deliverables/MIND-0.1.0-arm64.apk` — 38,9 MB, Android 7+, arm64-v8a, assinado com a chave de debug do Android. Serve para instalar e testar no celular; **não é um artefato de loja**. Para instalar:
+
+```powershell
+adb install deliverables\MIND-0.1.0-arm64.apk
+# ou envie o arquivo para o celular e abra com "Instalar de fontes desconhecidas"
+```
+
+Em Windows, caminhos longos podem quebrar o build C++ nativo (MAX_PATH). Se isso acontecer, copie o projeto para um caminho curto (ex.: `C:\a`) e rode o Gradle de lá.
+
 ## Estrutura
 
 ```

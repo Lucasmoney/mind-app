@@ -15,3 +15,6 @@ apps/mobile/ios/
 # Local database / uploads
 services/api/.env
 services/api/uploads/
+
+# Built artifacts (kept locally, not versioned)
+deliverables/
