@@ -28,19 +28,34 @@ describeWithDatabase('economia e missões (integração)', () => {
     });
   }
 
-  it('paga a recompensa de vídeo uma única vez e mantém o saldo', async () => {
+  async function createNote(headers: { authorization: string }, videoId?: string) {
+    const response = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/library/notes',
+      headers,
+      payload: {
+        title: 'Síntese de aprendizado',
+        body: 'Expliquei o conceito com minhas próprias palavras.',
+        ...(videoId ? { videoId } : {}),
+      },
+    });
+    expect(response.statusCode).toBe(201);
+    return response.json() as { id: string };
+  }
+
+  it('paga recompensa independente do MIND (anotação) uma única vez e mantém o saldo', async () => {
     const user = await registerUser(ctx.app);
     const video = await createVideoFixture(ctx.prisma);
-    await watchFully(user.headers, video.id);
+    const note = await createNote(user.headers, video.id);
 
     const first = await ctx.app.inject({
       method: 'POST',
       url: '/v1/economy/reward',
       headers: user.headers,
-      payload: { activity: 'watch_educational', contentId: video.id },
+      payload: { activity: 'note', contentId: note.id },
     });
     expect(first.statusCode).toBe(200);
-    expect(first.json().reward.granted.xp).toBeGreaterThan(0);
+    expect(first.json().reward.granted).toEqual({ xp: 15, coins: 5 });
 
     const balanceAfterFirst = (
       await ctx.app.inject({ method: 'GET', url: '/v1/economy/balance', headers: user.headers })
@@ -50,7 +65,7 @@ describeWithDatabase('economia e missões (integração)', () => {
       method: 'POST',
       url: '/v1/economy/reward',
       headers: user.headers,
-      payload: { activity: 'watch_educational', contentId: video.id },
+      payload: { activity: 'note', contentId: note.id },
     });
     expect(second.statusCode).toBe(409);
     expect(second.json().error.code).toBe('duplicate_reward');
@@ -62,53 +77,88 @@ describeWithDatabase('economia e missões (integração)', () => {
     expect(balanceAfterSecond.coins).toBe(balanceAfterFirst.coins);
 
     const entries = await ctx.prisma.ledgerEntry.findMany({
-      where: { userId: user.user.id, source: 'watch_educational', sourceId: video.id },
+      where: { userId: user.user.id, source: 'note', sourceId: note.id },
     });
     expect(entries).toHaveLength(2); // one XP + one coins entry
   });
 
-  it('não paga vídeo assistido pela metade nem só em segundo plano', async () => {
-    const user = await registerUser(ctx.app);
-    const video = await createVideoFixture(ctx.prisma);
-
-    await ctx.app.inject({
-      method: 'PUT',
-      url: '/v1/progress',
-      headers: user.headers,
-      payload: { videoId: video.id, positionSeconds: 60, durationSeconds: 600, foregroundSeconds: 60 },
-    });
-    const incomplete = await ctx.app.inject({
-      method: 'POST',
-      url: '/v1/economy/reward',
-      headers: user.headers,
-      payload: { activity: 'watch_educational', contentId: video.id },
-    });
-    expect(incomplete.statusCode).toBe(422);
-    expect(incomplete.json().error.code).toBe('incomplete_watch');
-
-    const other = await createVideoFixture(ctx.prisma);
-    await ctx.app.inject({
-      method: 'PUT',
-      url: '/v1/progress',
-      headers: user.headers,
-      payload: { videoId: other.id, positionSeconds: 600, durationSeconds: 600, foregroundSeconds: 0, backgroundSeconds: 600 },
-    });
-    const passive = await ctx.app.inject({
-      method: 'POST',
-      url: '/v1/economy/reward',
-      headers: user.headers,
-      payload: { activity: 'watch_educational', contentId: other.id },
-    });
-    expect(passive.statusCode).toBe(422);
-    expect(passive.json().error.code).toBe('passive_playback');
-  });
-
-  it('não paga duas vezes quando duas requisições idênticas chegam juntas', async () => {
+  it('bloqueia atividades watch_* pelas políticas do YouTube (youtube_policy_restricted, 0 XP / 0 moedas)', async () => {
     const user = await registerUser(ctx.app);
     const video = await createVideoFixture(ctx.prisma);
     await watchFully(user.headers, video.id);
 
-    const payload = { activity: 'watch_educational', contentId: video.id };
+    const before = (
+      await ctx.app.inject({ method: 'GET', url: '/v1/economy/balance', headers: user.headers })
+    ).json();
+
+    for (const activity of ['watch_educational', 'watch_documentary', 'watch_philosophy', 'watch_entertainment']) {
+      const res = await ctx.app.inject({
+        method: 'POST',
+        url: '/v1/economy/reward',
+        headers: user.headers,
+        payload: { activity, contentId: video.id },
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error.code).toBe('youtube_policy_restricted');
+    }
+
+    const after = (
+      await ctx.app.inject({ method: 'GET', url: '/v1/economy/balance', headers: user.headers })
+    ).json();
+    expect(after.xp).toBe(before.xp);
+    expect(after.coins).toBe(before.coins);
+  });
+
+  it('credita recompensas para mindmap, quiz e evidências práticas (apply/project)', async () => {
+    const user = await registerUser(ctx.app);
+    const mindMap = (
+      await ctx.app.inject({
+        method: 'POST',
+        url: '/v1/library/mindmaps',
+        headers: user.headers,
+        payload: { title: 'Mapa prático', nodes: [{ id: 'root', label: 'Ideia central' }] },
+      })
+    ).json();
+    const applyEvidence = await ctx.prisma.learningEvidence.create({
+      data: { userId: user.user.id, categoryId: 'philosophy', kind: 'application', sourceId: `apply-${randomUUID()}` },
+    });
+    const projectEvidence = await ctx.prisma.learningEvidence.create({
+      data: { userId: user.user.id, categoryId: 'technology', kind: 'project', sourceId: `proj-${randomUUID()}` },
+    });
+
+    const mapReward = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/economy/reward',
+      headers: user.headers,
+      payload: { activity: 'mindmap', contentId: mindMap.id },
+    });
+    expect(mapReward.statusCode).toBe(200);
+    expect(mapReward.json().reward.granted).toEqual({ xp: 20, coins: 10 });
+
+    const applyReward = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/economy/reward',
+      headers: user.headers,
+      payload: { activity: 'apply', contentId: applyEvidence.id },
+    });
+    expect(applyReward.statusCode).toBe(200);
+    expect(applyReward.json().reward.granted).toEqual({ xp: 40, coins: 20 });
+
+    const projectReward = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/economy/reward',
+      headers: user.headers,
+      payload: { activity: 'project', contentId: projectEvidence.id },
+    });
+    expect(projectReward.statusCode).toBe(200);
+    expect(projectReward.json().reward.granted).toEqual({ xp: 60, coins: 30 });
+  });
+
+  it('não paga duas vezes quando duas requisições idênticas chegam juntas', async () => {
+    const user = await registerUser(ctx.app);
+    const note = await createNote(user.headers);
+
+    const payload = { activity: 'note', contentId: note.id };
     const [first, second] = await Promise.all([
       ctx.app.inject({ method: 'POST', url: '/v1/economy/reward', headers: user.headers, payload }),
       ctx.app.inject({ method: 'POST', url: '/v1/economy/reward', headers: user.headers, payload }),
@@ -117,7 +167,7 @@ describeWithDatabase('economia e missões (integração)', () => {
     expect(statuses).toEqual([200, 409]);
 
     const entries = await ctx.prisma.ledgerEntry.findMany({
-      where: { userId: user.user.id, source: 'watch_educational', sourceId: video.id },
+      where: { userId: user.user.id, source: 'note', sourceId: note.id },
     });
     expect(entries).toHaveLength(2);
   });

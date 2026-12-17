@@ -41,12 +41,12 @@ export interface EconomyConfig {
  * pays little on purpose.
  */
 export const DEFAULT_ECONOMY_CONFIG: EconomyConfig = {
-  version: '2026-12-16.1',
+  version: '2026-12-17.2',
   rewards: {
-    watch_educational: { xp: 20, coins: 10 },
-    watch_documentary: { xp: 30, coins: 15 },
-    watch_philosophy: { xp: 20, coins: 10 },
-    watch_entertainment: { xp: 5, coins: 1 },
+    watch_educational: { xp: 0, coins: 0 },
+    watch_documentary: { xp: 0, coins: 0 },
+    watch_philosophy: { xp: 0, coins: 0 },
+    watch_entertainment: { xp: 0, coins: 0 },
     note: { xp: 15, coins: 5 },
     mindmap: { xp: 20, coins: 10 },
     quiz: { xp: 15, coins: 5 },
@@ -56,7 +56,7 @@ export const DEFAULT_ECONOMY_CONFIG: EconomyConfig = {
   daily: {
     xpCap: 320,
     coinCap: 160,
-    watchRewardCap: 8,
+    watchRewardCap: 0,
   },
   watch: {
     minCompletionRatio: 0.9,
@@ -127,6 +127,7 @@ export interface RewardEvent {
 }
 
 export type EconomyErrorReason =
+  | 'youtube_policy_restricted'
   | 'unknown_activity'
   | 'missing_content'
   | 'passive_playback'
@@ -166,8 +167,32 @@ const WATCH_ACTIVITIES: RewardActivity[] = [
   'watch_entertainment',
 ];
 
+const YOUTUBE_RESTRICTED_MESSAGE =
+  'Pelas políticas do YouTube, assistir ou interagir com vídeos não gera XP nem moedas. Conclua anotações, mapas mentais, quizzes, ações práticas ou missões pessoais do MIND.';
+
+const YOUTUBE_INTERACTION_ALIASES = new Set<string>([
+  'like',
+  'share',
+  'subscribe',
+  'comment',
+  'youtube_watch',
+  'youtube_like',
+  'youtube_share',
+  'youtube_subscribe',
+  'youtube_comment',
+]);
+
 export function isWatchActivity(activity: RewardActivity): boolean {
   return WATCH_ACTIVITIES.includes(activity);
+}
+
+export function isYoutubeRestrictedActivity(activity: string): boolean {
+  const normalized = activity.trim().toLowerCase();
+  return (
+    normalized.startsWith('watch_') ||
+    normalized.startsWith('youtube_') ||
+    YOUTUBE_INTERACTION_ALIASES.has(normalized)
+  );
 }
 
 function dayKey(iso: ISODate): string {
@@ -196,27 +221,12 @@ export function creditReward(
   event: RewardEvent,
   config: EconomyConfig = DEFAULT_ECONOMY_CONFIG,
 ): RewardResult {
+  if (isWatchActivity(event.activity) || isYoutubeRestrictedActivity(String(event.activity))) {
+    return fail('youtube_policy_restricted', YOUTUBE_RESTRICTED_MESSAGE, state);
+  }
+
   const rule = config.rewards[event.activity];
   if (!rule) return fail('unknown_activity', 'Atividade de recompensa desconhecida.', state);
-
-  if (isWatchActivity(event.activity)) {
-    if (!event.contentId) return fail('missing_content', 'Recompensa por vídeo exige o identificador do vídeo.', state);
-    if (event.evidence?.backgroundOnly) {
-      return fail('passive_playback', 'Reprodução em segundo plano não gera recompensa.', state);
-    }
-    const ratio = event.evidence?.completionRatio ?? 0;
-    if (ratio < config.watch.minCompletionRatio) {
-      return fail(
-        'incomplete_watch',
-        `Assista pelo menos ${Math.round(config.watch.minCompletionRatio * 100)}% do vídeo para receber a recompensa.`,
-        state,
-      );
-    }
-    const foreground = event.evidence?.foregroundSeconds ?? 0;
-    if (foreground < config.watch.minForegroundSeconds) {
-      return fail('insufficient_foreground', 'Tempo insuficiente de reprodução em primeiro plano.', state);
-    }
-  }
 
   const key = rewardKey(event);
   if (state.processedKeys.includes(key)) {
@@ -225,10 +235,6 @@ export function creditReward(
 
   const day = dayKey(event.occurredAt);
   const usage: DailyUsage = state.daily[day] ?? { xp: 0, coins: 0, watchRewards: 0 };
-
-  if (isWatchActivity(event.activity) && usage.watchRewards >= config.daily.watchRewardCap) {
-    return fail('daily_cap', 'Limite diário de recompensas por vídeo atingido.', state);
-  }
 
   const xpGranted = Math.max(0, Math.min(rule.xp, config.daily.xpCap - usage.xp));
   const coinsGranted = Math.max(0, Math.min(rule.coins, config.daily.coinCap - usage.coins));
@@ -240,7 +246,7 @@ export function creditReward(
   const nextUsage: DailyUsage = {
     xp: usage.xp + xpGranted,
     coins: usage.coins + coinsGranted,
-    watchRewards: usage.watchRewards + (isWatchActivity(event.activity) ? 1 : 0),
+    watchRewards: usage.watchRewards,
   };
 
   const next: EconomyState = {

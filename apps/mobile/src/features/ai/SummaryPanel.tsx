@@ -42,7 +42,8 @@ function LocalBadge({ notice }: { notice: string }) {
 interface Props {
   videoId: string;
   categoryId?: string;
-  transcript: Transcript;
+  /** Null means metadata-only analysis (title/description), never a fake summary. */
+  transcript: Transcript | null;
 }
 
 export function SummaryPanel({ videoId, transcript }: Props) {
@@ -59,7 +60,7 @@ export function SummaryPanel({ videoId, transcript }: Props) {
     setLoading(true);
     setError(null);
     setSaved(false);
-    const outcome = await aiSummary(transcript, mode);
+    const outcome = await aiSummary(transcript, mode, videoId);
     setLoading(false);
     if (outcome.ok) setResult(outcome);
     else {
@@ -78,8 +79,8 @@ export function SummaryPanel({ videoId, transcript }: Props) {
       createdAt: new Date().toISOString(),
       provider: result.mode === 'api' ? 'mind-ai' : 'local-extractive',
       model: result.mode === 'api' ? 'server-configured' : 'extractive-v1',
-      basedOnTranscript: true,
-      transcriptSource: transcript.source,
+      basedOnTranscript: Boolean(transcript),
+      transcriptSource: transcript?.source ?? 'unavailable',
     });
     setSaved(true);
     showToast('Resumo salvo na biblioteca.');
@@ -89,7 +90,7 @@ export function SummaryPanel({ videoId, transcript }: Props) {
     if (!result) return;
     addNote({
       videoId,
-      title: `Resumo (${SUMMARY_MODE_LABELS[mode]}): ${transcript.videoId}`,
+      title: `Resumo (${SUMMARY_MODE_LABELS[mode]}): ${videoId}`,
       body: summaryAsText(result.value),
       tags: ['resumo', 'mind-ai'],
     });
@@ -110,7 +111,9 @@ export function SummaryPanel({ videoId, transcript }: Props) {
 
       {result ? (
         <View style={{ gap: 20, marginTop: 4 }}>
-          {result.mode === 'local_extractive' ? <LocalBadge notice={result.notice} /> : null}
+          {result.mode === 'local_extractive' || result.grounding === 'metadata_only' ? (
+            <LocalBadge notice={result.notice} />
+          ) : null}
 
           <PanelSection title="Ideia central">
             <Text variant="subheading">{result.value.centralIdea}</Text>

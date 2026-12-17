@@ -8,6 +8,8 @@ import { useFonts } from 'expo-font';
 import { colors } from '@/design/tokens';
 import { ToastHost } from '@/components/ui/ToastHost';
 import { useSessionStore } from '@/state/session';
+import { useLibraryStore } from '@/state/library';
+import { useContentStore } from '@/state/content';
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -21,6 +23,15 @@ export default function RootLayout() {
 
   useEffect(() => {
     void useSessionStore.getState().restore();
+    const library = useLibraryStore.getState();
+    const keep = new Set<string>();
+    library.savedVideos.forEach((entry) => keep.add(entry.videoId));
+    Object.keys(library.progress).forEach((id) => keep.add(id));
+    library.notes.forEach((note) => note.videoId && keep.add(note.videoId));
+    library.summaries.forEach((summary) => keep.add(summary.videoId));
+    library.mindmaps.forEach((map) => map.videoId && keep.add(map.videoId));
+    library.concepts.forEach((concept) => concept.videoIds.forEach((id) => keep.add(id)));
+    useContentStore.getState().prune([...keep]);
   }, []);
 
   useEffect(() => {
@@ -61,6 +72,7 @@ export default function RootLayout() {
         <Stack.Screen name="quiz/[videoId]" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="channel/[id]" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="compare" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="google" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <ToastHost />
     </SafeAreaProvider>

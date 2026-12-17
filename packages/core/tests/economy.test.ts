@@ -7,111 +7,151 @@ import {
   levelFromXp,
   spendCoins,
   withEconomyOverrides,
+  type RewardActivity,
   type RewardEvent,
 } from '../src/index';
 
 const NOW = '2026-12-16T12:00:00.000Z';
+const EXPECTED_YOUTUBE_POLICY_MSG =
+  'Pelas políticas do YouTube, assistir ou interagir com vídeos não gera XP nem moedas. Conclua anotações, mapas mentais, quizzes, ações práticas ou missões pessoais do MIND.';
 
-function watch(overrides: Partial<RewardEvent> = {}): RewardEvent {
+function event(activity: RewardActivity, overrides: Partial<RewardEvent> = {}): RewardEvent {
   return {
-    id: 'event-1',
-    activity: 'watch_educational',
-    contentId: 'video-1',
+    id: `event-${activity}`,
+    activity,
+    contentId: `${activity}-1`,
     occurredAt: NOW,
-    evidence: { completionRatio: 0.95, foregroundSeconds: 120, backgroundOnly: false },
     ...overrides,
   };
 }
 
 describe('economy', () => {
-  it('rewards a completed educational video watched in the foreground', () => {
-    const state = createEconomyState();
-    const result = creditReward(state, watch());
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.granted).toEqual({ xp: 20, coins: 10 });
-    expect(result.state.xp).toBe(20);
-    expect(result.state.coins).toBe(10);
+  it('blocks all YouTube watch activities with youtube_policy_restricted and 0 XP / 0 coins', () => {
+    const baseState = createEconomyState({ xp: 10, coins: 20 });
+    const watchActivities: RewardActivity[] = [
+      'watch_educational',
+      'watch_documentary',
+      'watch_philosophy',
+      'watch_entertainment',
+    ];
+
+    for (const activity of watchActivities) {
+      const result = creditReward(
+        baseState,
+        event(activity, {
+          contentId: `video-${activity}`,
+          evidence: { completionRatio: 1, foregroundSeconds: 600, backgroundOnly: false },
+        }),
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('youtube_policy_restricted');
+      expect(result.message).toBe(EXPECTED_YOUTUBE_POLICY_MSG);
+      expect(result.state).toEqual(baseState);
+    }
   });
 
-  it('never rewards the same content twice', () => {
-    const first = creditReward(createEconomyState(), watch());
+  it('blocks any YouTube interaction aliases (like/share/subscribe/comment)', () => {
+    const baseState = createEconomyState({ xp: 5, coins: 15 });
+    for (const alias of ['like', 'share', 'subscribe', 'comment', 'youtube_like', 'youtube_subscribe']) {
+      const result = creditReward(baseState, {
+        id: `evt-${alias}`,
+        activity: alias as RewardActivity,
+        contentId: 'yt-123',
+        occurredAt: NOW,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('youtube_policy_restricted');
+      expect(result.state).toEqual(baseState);
+    }
+  });
+
+  it('rewards independent MIND learning activities (note, mindmap, quiz, apply, project)', () => {
+    let state = createEconomyState();
+
+    const note = creditReward(state, event('note'));
+    expect(note.ok).toBe(true);
+    if (!note.ok) return;
+    expect(note.granted).toEqual({ xp: 15, coins: 5 });
+    state = note.state;
+
+    const mindmap = creditReward(state, event('mindmap'));
+    expect(mindmap.ok).toBe(true);
+    if (!mindmap.ok) return;
+    expect(mindmap.granted).toEqual({ xp: 20, coins: 10 });
+    state = mindmap.state;
+
+    const quiz = creditReward(state, event('quiz'));
+    expect(quiz.ok).toBe(true);
+    if (!quiz.ok) return;
+    expect(quiz.granted).toEqual({ xp: 15, coins: 5 });
+    state = quiz.state;
+
+    const apply = creditReward(state, event('apply'));
+    expect(apply.ok).toBe(true);
+    if (!apply.ok) return;
+    expect(apply.granted).toEqual({ xp: 40, coins: 20 });
+    state = apply.state;
+
+    const project = creditReward(state, event('project'));
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+    expect(project.granted).toEqual({ xp: 60, coins: 30 });
+    expect(project.state.xp).toBe(15 + 20 + 15 + 40 + 60);
+    expect(project.state.coins).toBe(5 + 10 + 5 + 20 + 30);
+  });
+
+  it('never rewards the same independent activity and content twice', () => {
+    const first = creditReward(createEconomyState(), event('note', { contentId: 'note-1' }));
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    const second = creditReward(first.state, watch({ id: 'event-2' }));
+    const second = creditReward(first.state, event('note', { id: 'event-2', contentId: 'note-1' }));
     expect(second.ok).toBe(false);
     if (second.ok) return;
     expect(second.reason).toBe('duplicate_reward');
-    expect(second.state.xp).toBe(20);
-  });
-
-  it('rejects passive background playback', () => {
-    const result = creditReward(createEconomyState(), watch({ evidence: { completionRatio: 1, foregroundSeconds: 300, backgroundOnly: true } }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('passive_playback');
-  });
-
-  it('rejects an incomplete watch', () => {
-    const result = creditReward(createEconomyState(), watch({ evidence: { completionRatio: 0.4, foregroundSeconds: 300 } }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('incomplete_watch');
-  });
-
-  it('rejects a watch with almost no foreground time', () => {
-    const result = creditReward(createEconomyState(), watch({ evidence: { completionRatio: 1, foregroundSeconds: 5 } }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('insufficient_foreground');
+    expect(second.state.xp).toBe(15);
   });
 
   it('clips rewards at the daily cap instead of going negative or infinite', () => {
-    const config = withEconomyOverrides({ daily: { xpCap: 25, coinCap: 12, watchRewardCap: 8 } });
-    const first = creditReward(createEconomyState(), watch(), config);
+    const config = withEconomyOverrides({ daily: { xpCap: 25, coinCap: 8, watchRewardCap: 0 } });
+    const first = creditReward(createEconomyState(), event('note'), config);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    const second = creditReward(
-      first.state,
-      { id: 'note-1', activity: 'note', contentId: 'video-1', occurredAt: NOW },
-      config,
-    );
+    const second = creditReward(first.state, event('mindmap'), config);
     expect(second.ok).toBe(true);
     if (!second.ok) return;
-    expect(second.granted).toEqual({ xp: 5, coins: 2 });
+    expect(second.granted).toEqual({ xp: 10, coins: 3 });
     expect(second.clipped).toBe(true);
     expect(second.state.xp).toBe(25);
-    expect(second.state.coins).toBe(12);
+    expect(second.state.coins).toBe(8);
   });
 
-  it('limits how many videos pay per day', () => {
-    const config = withEconomyOverrides({ daily: { xpCap: 1000, coinCap: 1000, watchRewardCap: 1 } });
-    const first = creditReward(createEconomyState(), watch(), config);
+  it('rejects further rewards once daily cap is fully reached', () => {
+    const config = withEconomyOverrides({ daily: { xpCap: 15, coinCap: 5, watchRewardCap: 0 } });
+    const first = creditReward(createEconomyState(), event('note'), config);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    const second = creditReward(first.state, watch({ id: 'event-2', contentId: 'video-2' }), config);
+    const second = creditReward(first.state, event('quiz'), config);
     expect(second.ok).toBe(false);
     if (second.ok) return;
     expect(second.reason).toBe('daily_cap');
   });
 
-  it('pays application more than passive consumption', () => {
-    const watched = creditReward(createEconomyState(), watch());
-    const applied = creditReward(createEconomyState(), {
-      id: 'apply-1',
-      activity: 'apply',
-      contentId: 'video-1',
-      occurredAt: NOW,
-    });
-    expect(watched.ok && applied.ok).toBe(true);
-    if (!watched.ok || !applied.ok) return;
-    expect(applied.granted.xp).toBeGreaterThan(watched.granted.xp);
-    expect(applied.granted.coins).toBeGreaterThan(watched.granted.coins);
+  it('pays practical application and projects more than notes or quizzes', () => {
+    const noted = creditReward(createEconomyState(), event('note'));
+    const applied = creditReward(createEconomyState(), event('apply'));
+    const projected = creditReward(createEconomyState(), event('project'));
+    expect(noted.ok && applied.ok && projected.ok).toBe(true);
+    if (!noted.ok || !applied.ok || !projected.ok) return;
+    expect(applied.granted.xp).toBeGreaterThan(noted.granted.xp);
+    expect(applied.granted.coins).toBeGreaterThan(noted.granted.coins);
+    expect(projected.granted.xp).toBeGreaterThan(applied.granted.xp);
   });
 
   it('keeps the state untouched when a reward is rejected', () => {
     const state = createEconomyState({ xp: 7, coins: 3 });
-    const result = creditReward(state, watch({ evidence: { completionRatio: 0, foregroundSeconds: 0 } }));
+    const result = creditReward(state, event('watch_educational', { contentId: 'v-1' }));
     expect(result.ok).toBe(false);
     expect(result.state).toEqual(state);
   });
@@ -142,7 +182,7 @@ describe('economy', () => {
     expect(levelFromXp(1000).level).toBeGreaterThan(3);
   });
 
-  it('grants a fixed reward once and only once', () => {
+  it('grants a fixed reward once and only once for personal missions and challenges', () => {
     const state = createEconomyState();
     const first = creditGrant(state, { key: 'mission:m1', xp: 40, coins: 20, occurredAt: NOW });
     expect(first.ok).toBe(true);
@@ -165,6 +205,7 @@ describe('economy', () => {
     const custom = withEconomyOverrides({ rewards: { ...DEFAULT_ECONOMY_CONFIG.rewards, quiz: { xp: 99, coins: 99 } } });
     expect(custom.rewards.quiz).toEqual({ xp: 99, coins: 99 });
     expect(DEFAULT_ECONOMY_CONFIG.rewards.quiz).toEqual({ xp: 15, coins: 5 });
+    expect(DEFAULT_ECONOMY_CONFIG.rewards.watch_educational).toEqual({ xp: 0, coins: 0 });
     expect(custom.daily).toEqual(DEFAULT_ECONOMY_CONFIG.daily);
   });
 });

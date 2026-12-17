@@ -3,7 +3,7 @@ import { recommend } from '@mind/core';
 import type { UserPreferences } from '@prisma/client';
 import type { YoutubeProvider } from '../../providers/youtube.js';
 import { YoutubeApiError } from '../../providers/youtube.js';
-import { notFound, upstreamError } from '../../lib/errors.js';
+import { notFound, tooManyRequests, upstreamError } from '../../lib/errors.js';
 import type { VideoRepository } from './videos.repository.js';
 import { toCoreVideo } from './videos.serializers.js';
 import type { ListVideosQuery } from './videos.schemas.js';
@@ -66,38 +66,63 @@ export function createVideoService(deps: VideoServiceDeps) {
     const configured = youtube.isConfigured();
 
     // Only an explicit search hits the Data API: search.list is quota-limited.
-    if (query.q && configured) {
+    if ((query.q || query.channelId) && configured) {
       try {
-        const metadata = await youtube.search(query.q, query.limit);
+        const result = await youtube.search({
+          ...(query.q ? { q: query.q } : {}),
+          ...(query.channelId ? { channelId: query.channelId } : {}),
+          order: query.order,
+          videoDuration: query.videoDuration,
+          ...(query.publishedAfter ? { publishedAfter: query.publishedAfter } : {}),
+          ...(query.pageToken ? { pageToken: query.pageToken } : {}),
+          ...(query.relevanceLanguage ? { relevanceLanguage: query.relevanceLanguage } : {}),
+          maxResults: query.limit,
+        });
         const rows = [];
-        for (const meta of metadata) rows.push(await repository.upsertFromYoutube(meta));
+        for (const meta of result.items) rows.push(await repository.upsertFromYoutube(meta));
         return {
           items: rows.map((row) => toCoreVideo(row)),
           source: 'youtube' as const,
           searchEnabled: true,
           setupRequired: null,
-          total: rows.length,
-          nextOffset: null,
+          total: result.totalResults,
+          nextPageToken: result.nextPageToken,
+          pageToken: query.pageToken ?? null,
         };
       } catch (error) {
         if (error instanceof YoutubeApiError) {
+          if (error.isQuotaExceeded) {
+            throw tooManyRequests(
+              'Cota diária da YouTube Data API esgotada. A busca volta após a renovação; o restante do MIND continua funcionando.',
+            );
+          }
           throw upstreamError(`YouTube Data API: ${error.message}`, { reason: error.reason ?? null });
         }
         throw error;
       }
     }
 
+    const and: Record<string, unknown>[] = [];
+    if (query.q) {
+      and.push({
+        OR: [
+          { title: { contains: query.q, mode: 'insensitive' } },
+          { description: { contains: query.q, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (query.channelId) {
+      and.push({
+        OR: [
+          { channelId: query.channelId },
+          { channel: { youtubeId: query.channelId } },
+        ],
+      });
+    }
     const where: Record<string, unknown> = {
       ...(configured ? {} : { isDemo: true }),
       ...(query.categoryId ? { categoryIds: { has: query.categoryId } } : {}),
-      ...(query.q
-        ? {
-            OR: [
-              { title: { contains: query.q, mode: 'insensitive' } },
-              { description: { contains: query.q, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
+      ...(and.length > 0 ? { AND: and } : {}),
     };
 
     const [rows, total] = await Promise.all([
@@ -113,6 +138,8 @@ export function createVideoService(deps: VideoServiceDeps) {
       setupRequired: configured ? null : YOUTUBE_SETUP_REQUIRED,
       total,
       nextOffset,
+      nextPageToken: null,
+      pageToken: null,
     };
   }
 

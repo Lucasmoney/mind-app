@@ -15,6 +15,8 @@ export function toCoreVideo(video: VideoRow, _channel?: Channel | null): CoreVid
     kind: video.kind,
     publishedAt: video.publishedAt.toISOString(),
     ...(video.viewCount !== null ? { viewCount: video.viewCount } : {}),
+    ...(video.likeCount !== null ? { likeCount: video.likeCount } : {}),
+    ...(video.thumbnailUrl ? { thumbnailUrl: video.thumbnailUrl } : {}),
     isShort: video.isShort,
     isKids: video.isKids,
     clickbaitScore: video.clickbaitScore,

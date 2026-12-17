@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_ECONOMY_CONFIG,
+  createEconomyState,
   creditReward,
+  isYoutubeRestrictedActivity,
   levelFromXp,
   rewardKey,
   type RewardEvent,
@@ -13,6 +15,7 @@ import { isUniqueViolation } from '../knowledge/evidence.js';
 import { missionEventsForAction } from './action-evidence.js';
 import { buildEconomyState, dayKeyOf, rewardLedgerKeys } from './economy.rules.js';
 import type { EconomyRepository } from './economy.repository.js';
+import type { YOUTUBE_RESTRICTED_ACTIVITY_ALIASES } from './economy.schemas.js';
 
 export interface EconomyServiceDeps {
   repository: EconomyRepository;
@@ -60,12 +63,29 @@ export function createEconomyService(deps: EconomyServiceDeps) {
    * evidence rules all come from @mind/core; the ledger's unique key makes a
    * duplicate physically impossible even under concurrent requests.
    */
-  async function reward(userId: string, input: { activity: RewardEvent['activity']; contentId: string }) {
-    const context = await repository.verifyAction(userId, input.activity, input.contentId);
+  async function reward(
+    userId: string,
+    input: {
+      activity: RewardEvent['activity'] | (typeof YOUTUBE_RESTRICTED_ACTIVITY_ALIASES)[number];
+      contentId: string;
+    },
+  ) {
     const at = now();
+    if (isYoutubeRestrictedActivity(input.activity)) {
+      const blocked = creditReward(createEconomyState(), {
+        id: `${userId}:${input.contentId}`,
+        activity: input.activity as RewardEvent['activity'],
+        contentId: input.contentId,
+        occurredAt: at.toISOString(),
+      });
+      if (!blocked.ok) throw unprocessable(blocked.reason, blocked.message);
+    }
+
+    const activity = input.activity as RewardEvent['activity'];
+    const context = await repository.verifyAction(userId, activity, input.contentId);
     const event: RewardEvent = {
       id: `${userId}:${input.contentId}`,
-      activity: input.activity,
+      activity,
       contentId: input.contentId,
       occurredAt: at.toISOString(),
       ...(context.evidence ? { evidence: context.evidence } : {}),
@@ -97,7 +117,7 @@ export function createEconomyService(deps: EconomyServiceDeps) {
             userId,
             currency: 'xp',
             amount: result.granted.xp,
-            source: input.activity,
+            source: activity,
             sourceId: input.contentId,
             idempotencyKey: ledgerKeys.xp,
             balanceAfter: profile.xp + result.granted.xp,
@@ -108,7 +128,7 @@ export function createEconomyService(deps: EconomyServiceDeps) {
             userId,
             currency: 'coins',
             amount: result.granted.coins,
-            source: input.activity,
+            source: activity,
             sourceId: input.contentId,
             idempotencyKey: ledgerKeys.coins,
             balanceAfter: profile.coins + result.granted.coins,
@@ -119,7 +139,7 @@ export function createEconomyService(deps: EconomyServiceDeps) {
         const missionRows = await advanceMissions(client, userId, missionEventsForAction(context, at), at);
 
         return {
-          reward: { activity: input.activity, key, granted: result.granted, clipped: result.clipped },
+          reward: { activity, key, granted: result.granted, clipped: result.clipped },
           balance: balanceFrom(updated),
           missions: missionRows.map((mission) => ({
             id: mission.id,

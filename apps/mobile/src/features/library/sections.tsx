@@ -21,7 +21,8 @@ import { Sheet } from '@/components/ui/Sheet';
 import { Field } from '@/components/ui/Field';
 import { Chip } from '@/components/ui/Chip';
 import { VideoRow } from '@/components/content/VideoCards';
-import { CATEGORIES, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
+import { CATEGORIES, categoryLabel } from '@/data/demo/catalog';
+import { useVideoResolver } from '@/features/content/useVideo';
 import { useLibraryStore } from '@/state/library';
 import { shortDate } from '@/lib/format';
 
@@ -79,6 +80,7 @@ export function SavedSection({
   const savedVideos = useLibraryStore((state) => state.savedVideos);
   const collections = useLibraryStore((state) => state.collections);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
+  const resolve = useVideoResolver();
 
   const filtered = useMemo(
     () =>
@@ -86,16 +88,16 @@ export function SavedSection({
         .filter((entry) => (filters.onlyFavorites ? entry.list === 'favorites' : true))
         .filter((entry) => (filters.onlyWatchLater ? entry.list === 'watch_later' : true))
         .filter((entry) => {
-          const video = VIDEO_BY_ID[entry.videoId];
+          const video = resolve(entry.videoId);
           if (!video) return false;
           if (filters.category === 'all') return true;
           return video.categoryIds.includes(filters.category);
         })
         .flatMap((entry) => {
-          const video = VIDEO_BY_ID[entry.videoId];
+          const video = resolve(entry.videoId);
           return video ? [{ entry, video }] : [];
         }),
-    [savedVideos, filters],
+    [savedVideos, filters, resolve],
   );
 
   return (
@@ -153,18 +155,19 @@ export function HistorySection({ filters }: { filters: LibraryFilters }) {
   const router = useRouter();
   const progress = useLibraryStore((state) => state.progress);
   const clearHistory = useLibraryStore((state) => state.clearHistory);
+  const resolve = useVideoResolver();
 
   const entries = useMemo(
     () =>
       Object.values(progress)
         .filter((entry) => {
-          const video = VIDEO_BY_ID[entry.videoId];
+          const video = resolve(entry.videoId);
           if (!video) return false;
           if (filters.category === 'all') return true;
           return video.categoryIds.includes(filters.category);
         })
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [progress, filters],
+    [progress, filters, resolve],
   );
 
   if (entries.length === 0) {
@@ -195,7 +198,7 @@ export function HistorySection({ filters }: { filters: LibraryFilters }) {
         </Pressable>
       </View>
       {entries.map((entry) => {
-        const video = VIDEO_BY_ID[entry.videoId];
+        const video = resolve(entry.videoId);
         if (!video) return null;
         return (
           <VideoRow
@@ -213,6 +216,7 @@ export function HistorySection({ filters }: { filters: LibraryFilters }) {
 export function SummariesSection() {
   const summaries = useLibraryStore((state) => state.summaries);
   const deleteSummary = useLibraryStore((state) => state.deleteSummary);
+  const resolve = useVideoResolver();
   const [selected, setSelected] = useState<Summary | null>(null);
 
   if (summaries.length === 0) {
@@ -228,7 +232,7 @@ export function SummariesSection() {
   return (
     <View>
       {summaries.map((summary) => {
-        const video = VIDEO_BY_ID[summary.videoId];
+        const video = resolve(summary.videoId);
         return (
           <RowShell
             key={summary.id}

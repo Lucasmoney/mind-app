@@ -40,7 +40,9 @@ export interface Channel {
   handle?: string;
   description?: string;
   avatarSeed?: string;
+  avatarUrl?: string;
   subscriberCount?: number;
+  videoCount?: number;
   /** Channels the user explicitly chose to see more of. */
   trusted?: boolean;
 }
@@ -56,11 +58,13 @@ export interface Video {
   channelId: Id;
   channelName: string;
   description: string;
+  thumbnailUrl?: string;
   durationSeconds: number;
   categoryIds: string[];
   kind: ContentKind;
   publishedAt: ISODate;
   viewCount?: number;
+  likeCount?: number;
   isShort: boolean;
   isKids: boolean;
   /** 0 = calm and specific, 1 = pure clickbait. Used only to down-rank. */

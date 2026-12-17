@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, Search as SearchIcon, SlidersHorizontal } from 'lucide-react-native';
+import type { Channel } from '@mind/core';
 import { colors } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
@@ -13,8 +14,14 @@ import { SectionHeader } from '@/components/ui/SectionHeader';
 import { Sheet } from '@/components/ui/Sheet';
 import { SwitchRow } from '@/components/ui/SwitchRow';
 import { Button } from '@/components/ui/Button';
-import { CATEGORIES, CHANNELS, VIDEOS, categoryLabel } from '@/data/demo/catalog';
+import { Notice } from '@/components/ui/Notice';
+import { Loader } from '@/components/ui/Loader';
+import { CATEGORIES, CHANNELS } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
+import { useContentStore } from '@/state/content';
+import { isApiConfigured } from '@/services/apiClient';
+import { searchChannels } from '@/services/contentApi';
+import { useVideoSearch } from '@/features/content/useVideoSearch';
 
 const TYPES = [
   { id: 'all', label: 'Tudo' },
@@ -24,7 +31,18 @@ const TYPES = [
   { id: 'educational', label: 'Educativos' },
 ];
 
-const SUGGESTIONS = ['Filosofia', 'Aprendizado', 'Astronomia', 'Entropia', 'Comunicação', 'Finanças', 'IA'];
+const SUGGESTIONS = ['Nietzsche', 'Filosofia', 'Aprendizado', 'Astronomia', 'Entropia', 'Comunicação', 'Finanças', 'IA'];
+const ORDERS = [
+  { id: 'relevance', label: 'Relevância' },
+  { id: 'date', label: 'Recentes' },
+  { id: 'viewCount', label: 'Mais vistos' },
+];
+const DURATIONS = [
+  { id: 'any', label: 'Qualquer duração' },
+  { id: 'short', label: 'Curtos' },
+  { id: 'medium', label: 'Médios' },
+  { id: 'long', label: 'Longos' },
+];
 
 export default function SearchScreen() {
   const router = useRouter();
@@ -33,41 +51,91 @@ export default function SearchScreen() {
   const [panel, setPanel] = useState(false);
   const [educationalOnly, setEducationalOnly] = useState(false);
   const [hideWatched, setHideWatched] = useState(false);
+  const [order, setOrder] = useState<'relevance' | 'date' | 'viewCount'>('relevance');
+  const [duration, setDuration] = useState<'any' | 'short' | 'medium' | 'long'>('any');
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channelsLoading, setChannelsLoading] = useState(false);
+
   const savedVideos = useLibraryStore((state) => state.savedVideos);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
   const progress = useLibraryStore((state) => state.progress);
+  const recentSearches = useContentStore((state) => state.recentSearches);
+  const rememberSearch = useContentStore((state) => state.rememberSearch);
+  const clearSearches = useContentStore((state) => state.clearSearches);
+  const cacheChannel = useContentStore((state) => state.cacheChannel);
 
-  const term = query.trim().toLocaleLowerCase();
+  const term = query.trim();
+  const hasQuery = term.length >= 2;
 
-  const videos = useMemo(() => {
-    return VIDEOS.filter((video) => {
-      if (educationalOnly && !['educational', 'documentary', 'analysis', 'tutorial', 'class', 'reflection'].includes(video.kind)) return false;
-      if (hideWatched && progress[video.id]) return false;
-      if (!term) return false;
-      const haystack = `${video.title} ${video.channelName} ${video.description} ${video.categoryIds.map(categoryLabel).join(' ')}`.toLocaleLowerCase();
-      return haystack.includes(term);
-    });
-  }, [term, educationalOnly, hideWatched, progress]);
+  const search = useVideoSearch({
+    ...(hasQuery ? { q: term } : {}),
+    order,
+    duration,
+    enabled: hasQuery,
+    limit: 12,
+  });
 
-  const channels = useMemo(() => {
-    if (!term) return [];
-    return CHANNELS.filter((channel) => `${channel.name} ${channel.handle ?? ''}`.toLocaleLowerCase().includes(term));
-  }, [term]);
+  useEffect(() => {
+    if (!hasQuery) {
+      setChannels([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!isApiConfigured) {
+        setChannels(
+          CHANNELS.filter((channel) =>
+            `${channel.name} ${channel.handle ?? ''}`.toLocaleLowerCase().includes(term.toLocaleLowerCase()),
+          ),
+        );
+        return;
+      }
+      setChannelsLoading(true);
+      searchChannels(term)
+        .then((response) => {
+          response.items.forEach(cacheChannel);
+          setChannels(response.items);
+        })
+        .catch(() => setChannels([]))
+        .finally(() => setChannelsLoading(false));
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [term, hasQuery, cacheChannel]);
 
-  const topics = useMemo(() => {
-    if (!term) return [];
-    return CATEGORIES.filter((category) => category.label.toLocaleLowerCase().includes(term));
-  }, [term]);
+  const videos = useMemo(
+    () =>
+      search.items.filter((video) => {
+        if (educationalOnly && !['educational', 'documentary', 'analysis', 'tutorial', 'class', 'reflection'].includes(video.kind)) {
+          return false;
+        }
+        if (hideWatched && progress[video.id]) return false;
+        return true;
+      }),
+    [search.items, educationalOnly, hideWatched, progress],
+  );
+
+  const topics = useMemo(
+    () => (hasQuery ? CATEGORIES.filter((category) => category.label.toLocaleLowerCase().includes(term.toLocaleLowerCase())) : []),
+    [term, hasQuery],
+  );
 
   const showVideos = type === 'all' || type === 'videos' || type === 'educational';
   const showChannels = type === 'all' || type === 'channels';
   const showTopics = type === 'all' || type === 'topics';
-  const hasQuery = term.length > 0;
-  const nothing = hasQuery && videos.length === 0 && channels.length === 0 && topics.length === 0;
+  const nothing =
+    hasQuery &&
+    videos.length === 0 &&
+    channels.length === 0 &&
+    topics.length === 0 &&
+    !search.loading;
+
+  const runSearch = (value: string) => {
+    setQuery(value);
+    rememberSearch(value);
+  };
 
   return (
     <Screen keyboard contentStyle={{ paddingBottom: 24 }}>
-      <View style={styles.topRow}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Voltar">
           <ChevronLeft size={22} color={colors.text} strokeWidth={1.5} />
         </Pressable>
@@ -84,6 +152,7 @@ export default function SearchScreen() {
               </Pressable>
             }
             returnKeyType="search"
+            onSubmitEditing={() => runSearch(query)}
           />
         </View>
       </View>
@@ -94,13 +163,43 @@ export default function SearchScreen() {
         ))}
       </View>
 
+      {search.setupRequired ? (
+        <View style={{ marginTop: 16 }}>
+          <Notice
+            title="YouTube não conectado"
+            body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
+          />
+        </View>
+      ) : null}
+
+      {search.error ? (
+        <View style={{ marginTop: 12 }}>
+          <Notice title="A busca real falhou" body={`${search.error} Mostrando o catálogo de demonstração.`} />
+        </View>
+      ) : null}
+
       {!hasQuery ? (
-        <View style={{ marginTop: 28, gap: 18 }}>
+        <View style={{ marginTop: 28, gap: 20 }}>
+          {recentSearches.length > 0 ? (
+            <View style={{ gap: 10 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text variant="micro" color={colors.textMuted}>BUSCAS RECENTES</Text>
+                <Pressable onPress={clearSearches}>
+                  <Text variant="caption" color={colors.textMuted}>limpar</Text>
+                </Pressable>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {recentSearches.map((item) => (
+                  <Chip key={item} label={item} onPress={() => setQuery(item)} />
+                ))}
+              </View>
+            </View>
+          ) : null}
           <View style={{ gap: 10 }}>
             <Text variant="micro" color={colors.textMuted}>SUGESTÕES</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {SUGGESTIONS.map((suggestion) => (
-                <Chip key={suggestion} label={suggestion} onPress={() => setQuery(suggestion)} />
+                <Chip key={suggestion} label={suggestion} onPress={() => runSearch(suggestion)} />
               ))}
             </View>
           </View>
@@ -110,7 +209,7 @@ export default function SearchScreen() {
               <Pressable
                 key={channel.id}
                 onPress={() => router.push({ pathname: '/channel/[id]', params: { id: channel.id } })}
-                style={styles.channelRow}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
               >
                 <Avatar name={channel.name} size={34} />
                 <View style={{ flex: 1 }}>
@@ -120,12 +219,19 @@ export default function SearchScreen() {
               </Pressable>
             ))}
           </View>
+          <Text variant="caption" color={colors.textMuted}>
+            {isApiConfigured
+              ? 'A busca usa a YouTube Data API oficial através do backend MIND. Resultados demo aparecem apenas se a chave não estiver configurada.'
+              : 'Sem backend configurado, o MIND mostra apenas o catálogo de demonstração. Nada é baixado ou raspado.'}
+          </Text>
         </View>
       ) : (
         <View style={{ marginTop: 24, gap: 24 }}>
+          {search.loading ? <Loader label="Buscando no YouTube…" /> : null}
+
           {showVideos && videos.length > 0 ? (
             <View>
-              <SectionHeader title="Vídeos" subtitle={`${videos.length} resultados`} />
+              <SectionHeader title="Vídeos" subtitle={`${videos.length}${search.hasMore ? '+' : ''} resultados${search.usingDemo ? ' de demonstração' : ' do YouTube'}`} />
               <View style={{ marginTop: 6 }}>
                 {videos.map((video) => (
                   <VideoRow
@@ -137,22 +243,33 @@ export default function SearchScreen() {
                   />
                 ))}
               </View>
+              {search.hasMore ? (
+                <Button
+                  label={search.loadingMore ? 'Carregando…' : 'Carregar mais'}
+                  variant="secondary"
+                  size="sm"
+                  disabled={search.loadingMore}
+                  onPress={search.loadMore}
+                  style={{ marginTop: 10 }}
+                />
+              ) : null}
             </View>
           ) : null}
 
-          {showChannels && channels.length > 0 ? (
+          {showChannels && (channels.length > 0 || channelsLoading) ? (
             <View style={{ gap: 4 }}>
               <SectionHeader title="Canais" />
+              {channelsLoading ? <Loader label="Buscando canais…" /> : null}
               {channels.map((channel) => (
                 <Pressable
                   key={channel.id}
                   onPress={() => router.push({ pathname: '/channel/[id]', params: { id: channel.id } })}
-                  style={styles.channelRow}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
                 >
-                  <Avatar name={channel.name} size={36} />
+                  <Avatar name={channel.name} size={36} {...(channel.avatarUrl ? { uri: channel.avatarUrl } : {})} />
                   <View style={{ flex: 1 }}>
                     <Text variant="small">{channel.name}</Text>
-                    <Text variant="caption" color={colors.textMuted}>{channel.description}</Text>
+                    <Text variant="caption" color={colors.textMuted}>{channel.description ?? channel.handle ?? ''}</Text>
                   </View>
                 </Pressable>
               ))}
@@ -172,7 +289,7 @@ export default function SearchScreen() {
 
           {nothing ? (
             <View style={{ paddingVertical: 24, gap: 8 }}>
-              <Text variant="bodyStrong">Nada encontrado para “{query.trim()}”.</Text>
+              <Text variant="bodyStrong">Nada encontrado para “{term}”.</Text>
               <Text variant="small" color={colors.textMuted}>
                 Tente outro termo, uma categoria ou remova os filtros.
               </Text>
@@ -182,7 +299,7 @@ export default function SearchScreen() {
       )}
 
       <Sheet visible={panel} onClose={() => setPanel(false)} title="Filtros de busca">
-        <View style={{ gap: 10 }}>
+        <View style={{ gap: 12 }}>
           <SwitchRow
             title="Somente educativos"
             description="Aulas, documentários, análises e tutoriais."
@@ -195,21 +312,25 @@ export default function SearchScreen() {
             value={hideWatched}
             onValueChange={setHideWatched}
           />
-          <Button label="Fechar" fullWidth onPress={() => setPanel(false)} style={{ marginTop: 8 }} />
+          <View style={{ gap: 8 }}>
+            <Text variant="micro" color={colors.textMuted}>ORDENAR POR</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {ORDERS.map((item) => (
+                <Chip key={item.id} label={item.label} selected={order === item.id} onPress={() => setOrder(item.id as typeof order)} />
+              ))}
+            </View>
+          </View>
+          <View style={{ gap: 8 }}>
+            <Text variant="micro" color={colors.textMuted}>DURAÇÃO</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {DURATIONS.map((item) => (
+                <Chip key={item.id} label={item.label} selected={duration === item.id} onPress={() => setDuration(item.id as typeof duration)} />
+              ))}
+            </View>
+          </View>
+          <Button label="Fechar" fullWidth onPress={() => setPanel(false)} />
         </View>
       </Sheet>
     </Screen>
   );
 }
-
-const styles = StyleSheet.create({
-  topRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  channelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-});

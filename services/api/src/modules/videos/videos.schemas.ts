@@ -3,7 +3,13 @@ import { z } from 'zod';
 export const listVideosQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   categoryId: z.string().trim().max(80).optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(10),
+  channelId: z.string().trim().max(100).optional(),
+  order: z.enum(['relevance', 'date', 'viewCount']).default('relevance'),
+  videoDuration: z.enum(['any', 'short', 'medium', 'long']).default('any'),
+  publishedAfter: z.string().datetime().optional(),
+  pageToken: z.string().trim().max(300).optional(),
+  relevanceLanguage: z.string().trim().min(2).max(10).optional(),
+  limit: z.coerce.number().int().min(1).max(24).default(12),
   offset: z.coerce.number().int().min(0).default(0),
 });
 

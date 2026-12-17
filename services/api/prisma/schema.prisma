@@ -218,12 +218,49 @@ model User {
   redemptions     RewardRedemption[]
   knowledgeLevels KnowledgeLevel[]
   evidence        LearningEvidence[]
-  aiConversations AiConversation[]
-  aiUsage         AiUsage[]
-  playlists       Playlist[]
-  transcripts     Transcript[]
+  aiConversations  AiConversation[]
+  aiUsage          AiUsage[]
+  playlists        Playlist[]
+  transcripts      Transcript[]
+  googleAccount    GoogleAccount?
+  oauthStates      OAuthState[]
 
   @@map("users")
+}
+
+/// Google/YouTube OAuth 2.0 account, one per user. Tokens are AES-256-GCM
+/// ciphertext ("v1:iv:tag:ciphertext"), never plaintext.
+model GoogleAccount {
+  id              String    @id @default(uuid())
+  userId          String    @unique
+  googleUserId    String?
+  email           String?
+  accessTokenEnc  String?
+  refreshTokenEnc String?
+  scope           String?
+  tokenExpiresAt  DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("google_accounts")
+}
+
+/// Short-lived, single-use OAuth state (with its PKCE verifier), bound to the
+/// user who started the flow. Consumed (deleted) before the code exchange.
+model OAuthState {
+  id           String   @id @default(uuid())
+  state        String   @unique
+  userId       String
+  codeVerifier String
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("oauth_states")
 }
 
 model RefreshToken {
@@ -297,7 +334,9 @@ model Channel {
   handle          String?
   description     String?
   avatarSeed      String?
+  avatarUrl       String?
   subscriberCount Int?
+  videoCount      Int?
   createdAt       DateTime @default(now())
 
   videos Video[]
@@ -312,11 +351,13 @@ model Video {
   channelId       String
   channelName     String
   description     String      @default("")
+  thumbnailUrl    String?
   durationSeconds Int
   categoryIds     String[]    @default([])
   kind            ContentKind @default(educational)
   publishedAt     DateTime
   viewCount       Int?
+  likeCount       Int?
   isShort         Boolean     @default(false)
   isKids          Boolean     @default(false)
   clickbaitScore  Float       @default(0)

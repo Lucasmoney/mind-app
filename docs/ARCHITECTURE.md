@@ -158,3 +158,30 @@ Nada de download, scraping, remoção de anúncios ou contorno de restrições.
 - Substituir serviços musicais comerciais.
 - Diagnóstico médico, jurídico ou financeiro.
 - Rastreamento publicitário.
+
+## 11. Fase 2: conteúdo real, YouTube e políticas
+
+```
+Busca/explorar/casa
+   → useVideoSearch (debounce, paginação, cache)
+   → API /v1/videos (pública, rate limit) ou /v1/videos/recommended (autenticada)
+   → gateway YouTube Data API v3 (YOUTUBE_API_KEY no servidor)
+   → metadados oficiais → upsert no Postgres → app
+
+Player
+   → /player/[id] → useVideo(id) (cache local ou /v1/videos/:id)
+   → youtubeId presente → WebView com embed oficial + Referer
+   → sem youtubeId e demo → expo-video (clipe próprio)
+   → sem fonte → estado explícito
+```
+
+Decisões:
+
+- **O app não chama o YouTube diretamente.** A chave fica no backend, onde ficam quota, cache e políticas.
+- **Cache do app:** metadados oficiais em `mind.content`, com poda de 30 dias; IDs referenciados pela biblioteca são preservados para não quebrar dados salvos. Em produção, um job deve atualizar/expirar metadados conforme os termos do YouTube.
+- **Fallback demo:** só aparece rotulado, com o aviso de configuração. Nunca é apresentado como resultado do YouTube.
+- **Economia:** assistir, curtir, compartilhar, inscrever-se, comentar ou interagir com o player **não gera XP nem moedas**. O player não chama recompensa. Missões foram reescritas para atividades próprias (notas, mapas, quizzes, aplicação, projetos).
+- **IA:** com transcrição, grounding completo; sem transcrição, o resumo pode usar apenas título/descrição em um modo declarado como limitado (`grounding: metadata_only`), sem timestamps.
+- **Música:** YouTube Music não tem API pública de reprodução; o app abre links oficiais e guarda referências, além do player local de faixas próprias.
+- **Conta Google:** OAuth authorization code + PKCE no backend, tokens criptografados no servidor, escopo `youtube.readonly`; o app só abre a URL e recebe o deep link de volta.
+

@@ -1,8 +1,20 @@
 import { z } from 'zod';
 import { REWARD_ACTIVITIES } from '../../lib/activities.js';
 
+export const YOUTUBE_RESTRICTED_ACTIVITY_ALIASES = [
+  'like',
+  'share',
+  'subscribe',
+  'comment',
+  'youtube_watch',
+  'youtube_like',
+  'youtube_share',
+  'youtube_subscribe',
+  'youtube_comment',
+] as const;
+
 export const rewardSchema = z.object({
-  activity: z.enum(REWARD_ACTIVITIES),
+  activity: z.enum([...REWARD_ACTIVITIES, ...YOUTUBE_RESTRICTED_ACTIVITY_ALIASES]),
   contentId: z.string().min(1).max(100),
 });
 

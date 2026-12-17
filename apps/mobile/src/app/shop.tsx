@@ -5,9 +5,7 @@ import {
   ArrowLeft,
   Circle,
   Crown,
-  FlaskConical,
   Gem,
-  Palette,
   Plus,
   Shield,
   Shirt,
@@ -25,7 +23,7 @@ import { CoinGlyph } from '@/components/ui/CoinPill';
 import { Button } from '@/components/ui/Button';
 import { Field } from '@/components/ui/Field';
 import { PetGlyph } from '@/components/content/PetGlyph';
-import { COSMETICS, EQUIPMENT, PETS, POTIONS } from '@/data/demo/rpg';
+import { EQUIPMENT, PETS } from '@/data/demo/rpg';
 import { useEconomyStore } from '@/state/economy';
 import { useUiStore } from '@/state/ui';
 import { shortDate } from '@/lib/format';
@@ -166,32 +164,6 @@ export default function ShopScreen() {
                   </View>
                 );
               })}
-            </View>
-          </View>
-
-          <View style={{ gap: 10 }}>
-            <Text variant="micro" color={colors.textMuted}>POÇÕES E COSMÉTICOS</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {POTIONS.map((item) => (
-                <View key={item.id} style={styles.card}>
-                  <FlaskConical size={22} color={colors.textSecondary} strokeWidth={1.3} />
-                  <Text variant="caption" numberOfLines={2}>{item.name}</Text>
-                  <Pressable onPress={() => buy({ id: item.id, name: item.name, cost: item.priceCoins, kind: 'potion' })} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <CoinGlyph size={10} />
-                    <Text variant="caption">{item.priceCoins}</Text>
-                  </Pressable>
-                </View>
-              ))}
-              {COSMETICS.map((item) => (
-                <View key={item.id} style={styles.card}>
-                  <Palette size={22} color={colors.textSecondary} strokeWidth={1.3} />
-                  <Text variant="caption" numberOfLines={2}>{item.name}</Text>
-                  <Pressable onPress={() => buy({ id: item.id, name: item.name, cost: item.priceCoins, kind: 'cosmetic' })} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    <CoinGlyph size={10} />
-                    <Text variant="caption">{item.priceCoins}</Text>
-                  </Pressable>
-                </View>
-              ))}
             </View>
           </View>
         </View>

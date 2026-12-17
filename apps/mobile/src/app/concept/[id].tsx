@@ -11,7 +11,8 @@ import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { VideoRow } from '@/components/content/VideoCards';
-import { VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
+import { categoryLabel } from '@/data/demo/catalog';
+import { useVideoResolver } from '@/features/content/useVideo';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
 import { shortDate } from '@/lib/format';
@@ -27,6 +28,7 @@ export default function ConceptScreen() {
   const setConnectionStatus = useLibraryStore((state) => state.setConnectionStatus);
   const showToast = useUiStore((state) => state.showToast);
   const concept = concepts.find((item) => item.id === id);
+  const resolve = useVideoResolver();
 
   const [explanation, setExplanation] = useState(concept?.explanation ?? '');
   const [note, setNote] = useState(concept?.note ?? '');
@@ -101,7 +103,7 @@ export default function ConceptScreen() {
         <View style={{ marginTop: 24 }}>
           <Text variant="micro" color={colors.textMuted}>VÍDEOS RELACIONADOS</Text>
           {concept.videoIds.map((videoId) => {
-            const video = VIDEO_BY_ID[videoId];
+            const video = resolve(videoId);
             if (!video) return null;
             return (
               <VideoRow

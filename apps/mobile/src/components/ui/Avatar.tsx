@@ -1,4 +1,5 @@
-import { StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Image, StyleSheet, View } from 'react-native';
 import { colors, fonts } from '@/design/tokens';
 import { Text } from './Text';
 
@@ -6,10 +7,30 @@ interface AvatarProps {
   name: string;
   size?: number;
   bordered?: boolean;
+  /** Official channel image. Falls back to initials if absent or broken. */
+  uri?: string;
 }
 
-/** Monogram avatar. No faces are invented for real people. */
-export function Avatar({ name, size = 34, bordered = true }: AvatarProps) {
+/** Monogram avatar, or the official channel image when available. */
+export function Avatar({ name, size = 34, bordered = true, uri }: AvatarProps) {
+  const [failed, setFailed] = useState(false);
+  if (uri && !failed) {
+    return (
+      <Image
+        source={{ uri }}
+        onError={() => setFailed(true)}
+        accessibilityLabel={name}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: colors.elevated,
+          borderWidth: bordered ? 1 : 0,
+          borderColor: colors.lineStrong,
+        }}
+      />
+    );
+  }
   const initials = name
     .split(/\s+/)
     .filter(Boolean)

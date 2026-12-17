@@ -339,6 +339,7 @@ export default function SettingsScreen() {
 
       <Section title="PRIVACIDADE E DADOS">
         <LinkRow label="Exportar meus dados" value="JSON" onPress={() => void exportData()} />
+        <LinkRow label="Conta Google / YouTube" value="opcional" onPress={() => router.push('/google')} />
         <LinkRow
           label="Limpar histórico de vídeos"
           onPress={() =>

@@ -10,6 +10,8 @@ import { ChipRow } from '@/components/ui/Chip';
 import { Button } from '@/components/ui/Button';
 import { SectionHeader } from '@/components/ui/SectionHeader';
 import { ProgressBar } from '@/components/ui/ProgressBar';
+import { Loader } from '@/components/ui/Loader';
+import { Notice } from '@/components/ui/Notice';
 import { MindMark } from '@/components/ui/Logo';
 import { Artwork } from '@/components/content/Artwork';
 import { VideoRow } from '@/components/content/VideoCards';
@@ -17,7 +19,8 @@ import { HOME_CHIPS, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
 import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
-import { useRecommendations } from '@/features/recommendations/useRecommendations';
+import { useHomeDiscoveries } from '@/features/content/useHomeDiscoveries';
+import { useContentStore } from '@/state/content';
 import { formatDuration } from '@/lib/format';
 
 export default function HomeScreen() {
@@ -28,7 +31,8 @@ export default function HomeScreen() {
   const progress = useLibraryStore((state) => state.progress);
   const savedVideos = useLibraryStore((state) => state.savedVideos);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
-  const recommendations = useRecommendations(6);
+  const contentVideos = useContentStore((state) => state.videos);
+  const discoveries = useHomeDiscoveries(6);
   const [chip, setChip] = useState('all');
 
   useEffect(() => {
@@ -41,18 +45,20 @@ export default function HomeScreen() {
         .filter((entry) => !entry.completed && entry.positionSeconds > 5)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .flatMap((entry) => {
-          const video = VIDEO_BY_ID[entry.videoId];
+          const video = contentVideos[entry.videoId] ?? VIDEO_BY_ID[entry.videoId];
           return video ? [{ entry, video }] : [];
         })
         .slice(0, 3),
-    [progress],
+    [progress, contentVideos],
   );
 
   const filtered = useMemo(() => {
-    if (chip === 'all') return recommendations;
-    if (chip === 'knowledge') return recommendations.filter((item) => item.bucket !== 'entertainment');
-    return recommendations.filter((item) => item.video.categoryIds.includes(chip));
-  }, [recommendations, chip]);
+    if (chip === 'all') return discoveries.items;
+    if (chip === 'knowledge') {
+      return discoveries.items.filter((video) => !['entertainment', 'gameplay', 'music'].includes(video.kind));
+    }
+    return discoveries.items.filter((video) => video.categoryIds.includes(chip));
+  }, [discoveries.items, chip]);
 
   return (
     <Screen contentStyle={{ paddingHorizontal: 0 }}>
@@ -153,16 +159,31 @@ export default function HomeScreen() {
           onAction={() => router.push('/(tabs)/explore')}
         />
         <Text variant="caption" color={colors.textMuted} style={{ marginTop: 4 }}>
-          Poucas escolhas, nenhum feed infinito · conteúdo de demonstração
+          Poucas escolhas, nenhum feed infinito
+          {discoveries.source === 'youtube' ? ' · resultados oficiais do YouTube' : ' · conteúdo de demonstração'}
         </Text>
+        {discoveries.setupRequired ? (
+          <View style={{ marginTop: 10 }}>
+            <Notice
+              title="YouTube não conectado"
+              body={`${discoveries.setupRequired.hint} Variável: ${discoveries.setupRequired.envVar}.`}
+            />
+          </View>
+        ) : null}
+        {discoveries.error ? (
+          <View style={{ marginTop: 10 }}>
+            <Notice title="Não foi possível buscar agora" body={`${discoveries.error} Exibindo demonstração.`} />
+          </View>
+        ) : null}
+        {discoveries.loading && filtered.length === 0 ? <Loader label="Buscando conteúdos…" /> : null}
         <View style={{ marginTop: 6 }}>
-          {filtered.map((item) => (
+          {filtered.map((video) => (
             <VideoRow
-              key={item.video.id}
-              video={item.video}
-              saved={savedVideos.some((entry) => entry.videoId === item.video.id)}
-              onToggleSave={() => toggleSaved(item.video.id)}
-              onPress={() => router.push({ pathname: '/player/[id]', params: { id: item.video.id } })}
+              key={video.id}
+              video={video}
+              saved={savedVideos.some((entry) => entry.videoId === video.id)}
+              onToggleSave={() => toggleSaved(video.id)}
+              onPress={() => router.push({ pathname: '/player/[id]', params: { id: video.id } })}
             />
           ))}
         </View>

@@ -31,34 +31,33 @@ beforeEach(() => {
 });
 
 describe('economy store', () => {
-  it('awards a completed foreground watch once', () => {
+  it('awards an independent MIND learning activity once', () => {
     const first = useEconomyStore.getState().award({
-      activity: 'watch_educational',
-      contentId: 'video-1',
+      activity: 'note',
+      contentId: 'note-1',
       categoryId: 'psychology',
-      evidence: { completionRatio: 0.95, foregroundSeconds: 120, backgroundOnly: false },
     });
     expect(first.ok).toBe(true);
-    expect(useEconomyStore.getState().economy.xp).toBe(20);
+    expect(useEconomyStore.getState().economy.xp).toBe(15);
 
     const second = useEconomyStore.getState().award({
-      activity: 'watch_educational',
-      contentId: 'video-1',
-      evidence: { completionRatio: 1, foregroundSeconds: 300 },
+      activity: 'note',
+      contentId: 'note-1',
     });
     expect(second.ok).toBe(false);
     expect(second.reason).toBe('duplicate_reward');
-    expect(useEconomyStore.getState().economy.xp).toBe(20);
+    expect(useEconomyStore.getState().economy.xp).toBe(15);
   });
 
-  it('refuses passive playback and keeps the balance untouched', () => {
+  it('blocks YouTube watch rewards under youtube_policy_restricted and keeps the balance untouched', () => {
     const before = useEconomyStore.getState().economy;
     const result = useEconomyStore.getState().award({
       activity: 'watch_documentary',
       contentId: 'video-2',
-      evidence: { completionRatio: 1, foregroundSeconds: 600, backgroundOnly: true },
+      evidence: { completionRatio: 1, foregroundSeconds: 600, backgroundOnly: false },
     });
     expect(result.ok).toBe(false);
+    expect(result.reason).toBe('youtube_policy_restricted');
     expect(useEconomyStore.getState().economy).toEqual(before);
   });
 

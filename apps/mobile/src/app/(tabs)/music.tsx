@@ -1,17 +1,20 @@
 import { useMemo, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Linking, Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
+  ExternalLink,
   Heart,
   ListMusic,
   Pause,
   Play,
+  Plus,
   Repeat,
   Repeat1,
   Search,
   Shuffle,
   SkipBack,
   SkipForward,
+  Trash2,
 } from 'lucide-react-native';
 import { colors, fonts, radius, space } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
@@ -21,11 +24,14 @@ import { Field } from '@/components/ui/Field';
 import { Chip } from '@/components/ui/Chip';
 import { SectionHeader } from '@/components/ui/SectionHeader';
 import { Notice } from '@/components/ui/Notice';
+import { Button } from '@/components/ui/Button';
+import { Sheet } from '@/components/ui/Sheet';
 import { Artwork } from '@/components/content/Artwork';
 import { MUSIC_DISCLOSURE, MUSIC_TRACKS, TRACK_BY_ID } from '@/data/demo/music';
 import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useMusicStore } from '@/state/music';
+import { useUiStore } from '@/state/ui';
 import { useMusicPlayer } from '@/components/music/MusicProvider';
 import { formatDuration } from '@/lib/format';
 
@@ -65,13 +71,24 @@ export default function MusicScreen() {
   const coins = useEconomyStore((state) => state.economy.coins);
   const favorites = useMusicStore((state) => state.favorites);
   const playlists = useMusicStore((state) => state.playlists);
+  const references = useMusicStore((state) => state.references);
+  const addReference = useMusicStore((state) => state.addReference);
+  const removeReference = useMusicStore((state) => state.removeReference);
+  const showToast = useUiStore((state) => state.showToast);
   const queue = useMusicStore((state) => state.queue);
   const setQueue = useMusicStore((state) => state.setQueue);
   const playTrack = useMusicStore((state) => state.playTrack);
   const toggleFavorite = useMusicStore((state) => state.toggleFavorite);
+  const createPlaylist = useMusicStore((state) => state.createPlaylist);
+  const addTrackToPlaylist = useMusicStore((state) => state.addTrackToPlaylist);
   const player = useMusicPlayer();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [referenceUrl, setReferenceUrl] = useState('');
+  const [referenceTitle, setReferenceTitle] = useState('');
+  const [playlistSheet, setPlaylistSheet] = useState(false);
+  const [playlistName, setPlaylistName] = useState('');
+  const [trackToAdd, setTrackToAdd] = useState<string | undefined>(undefined);
 
   const filterIds = useMemo(() => {
     if (filter === 'all') return null;
@@ -128,7 +145,15 @@ export default function MusicScreen() {
       </View>
 
       <View style={{ paddingHorizontal: 20, marginTop: space.xxl }}>
-        <SectionHeader title="Curadoria" subtitle="Poucas faixas, feitas para não competir com você." />
+        <SectionHeader
+          title="Curadoria"
+          subtitle="Poucas faixas, feitas para não competir com você."
+          actionLabel="Nova playlist"
+          onAction={() => {
+            setTrackToAdd(undefined);
+            setPlaylistSheet(true);
+          }}
+        />
         <View style={{ marginTop: 10, gap: 2 }}>
           {visiblePlaylists.map((playlist) => {
             const total = playlist.trackIds.reduce(
@@ -182,6 +207,16 @@ export default function MusicScreen() {
                     {track.title}
                   </Text>
                   <Text variant="caption" color={colors.textMuted}>{track.artist} · {formatDuration(track.durationSeconds)}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setTrackToAdd(track.id);
+                    setPlaylistSheet(true);
+                  }}
+                  hitSlop={10}
+                  accessibilityLabel={`Adicionar ${track.title} a uma playlist`}
+                >
+                  <Plus size={16} color={colors.textMuted} strokeWidth={1.5} />
                 </Pressable>
                 <Pressable onPress={() => toggleFavorite(track.id)} hitSlop={10} accessibilityLabel={favorite ? 'Remover das favoritas' : 'Favoritar'}>
                   <Heart size={16} color={favorite ? colors.text : colors.textMuted} fill={favorite ? colors.text : 'none'} strokeWidth={1.5} />
@@ -254,6 +289,119 @@ export default function MusicScreen() {
           ) : null}
         </View>
       ) : null}
+
+      <Sheet
+        visible={playlistSheet}
+        onClose={() => setPlaylistSheet(false)}
+        title={trackToAdd ? 'Adicionar à playlist' : 'Playlists'}
+      >
+        <View style={{ gap: 12, paddingBottom: 12 }}>
+          <Field
+            value={playlistName}
+            onChangeText={setPlaylistName}
+            placeholder="Nome da nova playlist"
+            maxLength={50}
+          />
+          <Button
+            label="Criar playlist"
+            size="sm"
+            disabled={!playlistName.trim()}
+            onPress={() => {
+              const playlist = createPlaylist(playlistName);
+              if (trackToAdd) addTrackToPlaylist(playlist.id, trackToAdd);
+              setPlaylistName('');
+              showToast('Playlist criada.');
+              setPlaylistSheet(false);
+            }}
+          />
+          <Text variant="micro" color={colors.textMuted}>SUAS PLAYLISTS</Text>
+          {playlists.map((playlist) => (
+            <Pressable
+              key={playlist.id}
+              onPress={() => {
+                if (!trackToAdd) return;
+                addTrackToPlaylist(playlist.id, trackToAdd);
+                showToast('Faixa adicionada.');
+                setPlaylistSheet(false);
+              }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text variant="small">{playlist.name}</Text>
+                <Text variant="caption" color={colors.textMuted}>{playlist.trackIds.length} faixas</Text>
+              </View>
+              {trackToAdd ? <Plus size={14} color={colors.textSecondary} /> : null}
+            </Pressable>
+          ))}
+        </View>
+      </Sheet>
+
+      <View style={{ paddingHorizontal: 20, marginTop: space.xxl, gap: 12 }}>
+        <SectionHeader
+          title="Fora do MIND"
+          subtitle="O YouTube Music não oferece API pública de reprodução. Aqui você abre links oficiais e guarda referências."
+        />
+        <Button
+          label="Abrir YouTube Music"
+          variant="secondary"
+          size="sm"
+          icon={<ExternalLink size={13} color={colors.text} strokeWidth={1.5} />}
+          onPress={() => void Linking.openURL('https://music.youtube.com').catch(() => undefined)}
+        />
+        <Field
+          value={referenceUrl}
+          onChangeText={setReferenceUrl}
+          placeholder="Cole um link do YouTube Music / YouTube"
+          autoCapitalize="none"
+          keyboardType="url"
+        />
+        <Field
+          value={referenceTitle}
+          onChangeText={setReferenceTitle}
+          placeholder="Título (opcional)"
+          maxLength={80}
+        />
+        <Button
+          label="Salvar referência"
+          size="sm"
+          onPress={() => {
+            const ok = addReference({ url: referenceUrl, title: referenceTitle });
+            if (!ok) {
+              showToast('Link inválido. Use um link do YouTube ou YouTube Music.', 'error');
+              return;
+            }
+            setReferenceUrl('');
+            setReferenceTitle('');
+            showToast('Referência salva na sua biblioteca musical.');
+          }}
+          disabled={!referenceUrl.trim()}
+        />
+        {references.length > 0 ? (
+          <View style={{ gap: 2 }}>
+            {references.map((reference) => (
+              <View
+                key={reference.id}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.line }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text variant="small" numberOfLines={1}>{reference.title}</Text>
+                  <Text variant="caption" color={colors.textMuted} numberOfLines={1}>{reference.url}</Text>
+                </View>
+                <Pressable onPress={() => void Linking.openURL(reference.url).catch(() => undefined)} hitSlop={8} accessibilityLabel="Abrir link">
+                  <ExternalLink size={15} color={colors.textSecondary} strokeWidth={1.5} />
+                </Pressable>
+                <Pressable onPress={() => removeReference(reference.id)} hitSlop={8} accessibilityLabel="Remover referência">
+                  <Trash2 size={15} color={colors.textMuted} strokeWidth={1.5} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : (
+          <Text variant="caption" color={colors.textMuted}>
+            Nenhuma referência salva. Cole um link para guardar uma música ou playlist.
+          </Text>
+        )}
+      </View>
 
       <View style={{ paddingHorizontal: 20, marginTop: space.xxl }}>
         <Notice

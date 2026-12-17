@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, Share, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEventListener } from 'expo';
 import { VideoView, useVideoPlayer, type SubtitleTrack } from 'expo-video';
@@ -25,7 +25,6 @@ import {
   Share2,
   Sparkles,
 } from 'lucide-react-native';
-import type { RewardActivity } from '@mind/core';
 import { colors, fonts, radius } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
@@ -34,11 +33,12 @@ import { Avatar } from '@/components/ui/Avatar';
 import { Card } from '@/components/ui/Card';
 import { Notice } from '@/components/ui/Notice';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { Loader } from '@/components/ui/Loader';
 import { VideoRow } from '@/components/content/VideoCards';
-import { VIDEO_BY_ID, VIDEOS, categoryLabel } from '@/data/demo/catalog';
+import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
+import { useVideo } from '@/features/content/useVideo';
+import { useContentStore } from '@/state/content';
 import { useLibraryStore } from '@/state/library';
-import { useEconomyStore } from '@/state/economy';
-import { useUiStore } from '@/state/ui';
 import { formatDuration, formatViews, relativeDate } from '@/lib/format';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -76,13 +76,7 @@ function SeekBar({
 
 interface DemoPlayerProps {
   startAt: number;
-  onPersist: (
-    position: number,
-    duration: number,
-    foregroundDelta: number,
-    foregroundTotal: number,
-    completed: boolean,
-  ) => void;
+  onPersist: (position: number, duration: number, foregroundDelta: number) => void;
 }
 
 function DemoVideoPlayer({ startAt, onPersist }: DemoPlayerProps) {
@@ -100,9 +94,7 @@ function DemoVideoPlayer({ startAt, onPersist }: DemoPlayerProps) {
   const [subtitleIndex, setSubtitleIndex] = useState(-1);
 
   const restored = useRef(false);
-  const foreground = useRef(0);
   const lastPersisted = useRef(0);
-  const completed = useRef(false);
   const persistRef = useRef(onPersist);
   persistRef.current = onPersist;
 
@@ -123,17 +115,15 @@ function DemoVideoPlayer({ startAt, onPersist }: DemoPlayerProps) {
   useEventListener(player, 'timeUpdate', ({ currentTime }) => {
     setTime(currentTime);
     if (!player.playing) return;
-    foreground.current += 1;
     if (currentTime - lastPersisted.current >= 5) {
       const delta = Math.max(0, currentTime - lastPersisted.current);
       lastPersisted.current = currentTime;
-      persistRef.current(currentTime, player.duration, delta, foreground.current, false);
+      persistRef.current(currentTime, player.duration, delta);
     }
   });
 
   useEventListener(player, 'playToEnd', () => {
-    completed.current = true;
-    persistRef.current(player.duration, player.duration, 0, foreground.current, true);
+    persistRef.current(player.duration, player.duration, 0);
   });
 
   useEffect(() => {
@@ -142,8 +132,6 @@ function DemoVideoPlayer({ startAt, onPersist }: DemoPlayerProps) {
         player.currentTime,
         player.duration,
         Math.max(0, player.currentTime - lastPersisted.current),
-        foreground.current,
-        completed.current,
       );
     };
   }, [player]);
@@ -247,13 +235,22 @@ function YouTubeEmbed({ youtubeId }: { youtubeId: string }) {
   const [failed, setFailed] = useState(false);
   const uri = `https://www.youtube.com/embed/${encodeURIComponent(
     youtubeId,
-  )}?playsinline=1&rel=0&enablejsapi=0`;
+  )}?playsinline=1&rel=0&enablejsapi=0&origin=${encodeURIComponent('https://app.mind.quiet')}`;
   if (failed) {
     return (
       <View style={[styles.videoStage, styles.fallback]}>
         <Text variant="small" color={colors.textMuted} align="center">
-          O embed oficial não carregou neste dispositivo.
+          O player oficial não carregou, ou o dono do vídeo não permite incorporação.
         </Text>
+        <Pressable
+          onPress={() => void Linking.openURL(`https://www.youtube.com/watch?v=${encodeURIComponent(youtubeId)}`)}
+          accessibilityRole="link"
+          accessibilityLabel="Abrir no YouTube"
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }}
+        >
+          <Text variant="caption" color={colors.text}>Abrir no YouTube</Text>
+          <ExternalLink size={12} color={colors.text} strokeWidth={1.5} />
+        </Pressable>
       </View>
     );
   }
@@ -269,6 +266,14 @@ function YouTubeEmbed({ youtubeId }: { youtubeId: string }) {
         mediaPlaybackRequiresUserAction
         onError={() => setFailed(true)}
         onHttpError={() => setFailed(true)}
+        onShouldStartLoadWithRequest={(request) => {
+          const url = request.url;
+          if (url.includes('youtube.com/watch') || url.includes('youtu.be/') || url.includes('youtube.com/redirect')) {
+            void Linking.openURL(url).catch(() => undefined);
+            return false;
+          }
+          return true;
+        }}
       />
     </View>
   );
@@ -299,7 +304,8 @@ function MindAiTile({
 export default function PlayerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const video = id ? VIDEO_BY_ID[id] : undefined;
+  const { video, loading: videoLoading, error: videoError } = useVideo(id);
+  const contentVideos = useContentStore((state) => state.videos);
 
   const progressEntry = useLibraryStore((state) => (id ? state.progress[id] : undefined));
   const recordProgress = useLibraryStore((state) => state.recordProgress);
@@ -307,39 +313,28 @@ export default function PlayerScreen() {
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
   const likedVideoIds = useLibraryStore((state) => state.likedVideoIds);
   const toggleLike = useLibraryStore((state) => state.toggleLike);
-  const award = useEconomyStore((state) => state.award);
-  const showToast = useUiStore((state) => state.showToast);
 
   const [descriptionOpen, setDescriptionOpen] = useState(false);
-  const rewarded = useRef(false);
 
   const startAt = progressEntry?.positionSeconds ?? 0;
   const saved = savedVideos.some((entry) => entry.videoId === id);
   const liked = id ? likedVideoIds.includes(id) : false;
 
-  const related = useMemo(
-    () => VIDEOS.filter((item) => item.channelId === video?.channelId && item.id !== video?.id).slice(0, 2),
-    [video],
-  );
-
-  const rewardActivity: RewardActivity = video
-    ? ['entertainment', 'gameplay', 'music'].includes(video.kind)
-      ? 'watch_entertainment'
-      : video.kind === 'documentary'
-        ? 'watch_documentary'
-        : video.categoryIds.includes('philosophy')
-          ? 'watch_philosophy'
-          : 'watch_educational'
-    : 'watch_educational';
+  const related = useMemo(() => {
+    if (!video) return [];
+    const pool = [...Object.values(contentVideos), ...VIDEOS];
+    const seen = new Set<string>();
+    return pool
+      .filter((item) => {
+        if (item.id === video.id || item.channelId !== video.channelId || seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      })
+      .slice(0, 2);
+  }, [video, contentVideos]);
 
   const handlePersist = useCallback(
-    (
-      position: number,
-      duration: number,
-      foregroundDelta: number,
-      foregroundTotal: number,
-      completed: boolean,
-    ) => {
+    (position: number, duration: number, foregroundDelta: number) => {
       if (!video || !id || duration <= 0) return;
       recordProgress({
         videoId: id,
@@ -347,30 +342,8 @@ export default function PlayerScreen() {
         durationSeconds: duration,
         foregroundDelta,
       });
-      const ratio = position / duration;
-      if ((completed || ratio >= 0.9) && !rewarded.current) {
-        rewarded.current = true;
-        const outcome = award({
-          activity: rewardActivity,
-          contentId: id,
-          categoryId: video.categoryIds[0],
-          evidence: {
-            completionRatio: completed ? 1 : ratio,
-            foregroundSeconds: foregroundTotal,
-            backgroundOnly: false,
-          },
-        });
-        if (outcome.ok && outcome.granted) {
-          showToast(
-            outcome.clipped
-              ? 'Limite diário atingido: recompensa parcial registrada.'
-              : `+${outcome.granted.xp} XP · +${outcome.granted.coins} moedas`,
-            'reward',
-          );
-        }
-      }
     },
-    [award, id, recordProgress, rewardActivity, showToast, video],
+    [id, recordProgress, video],
   );
 
   const share = async () => {
@@ -390,11 +363,15 @@ export default function PlayerScreen() {
             onPress={() => router.back()}
           />
         </View>
-        <EmptyState
-          title="Vídeo não encontrado"
-          description="Este conteúdo não está no catálogo atual."
-          action={<Text variant="small" color={colors.textMuted}>Volte e escolha outro.</Text>}
-        />
+        {videoLoading ? (
+          <Loader label="Carregando vídeo…" />
+        ) : (
+          <EmptyState
+            title={videoError ? 'Vídeo indisponível' : 'Vídeo não encontrado'}
+            description={videoError ?? 'Este conteúdo não está no catálogo atual.'}
+            action={<Text variant="small" color={colors.textMuted}>Volte e escolha outro.</Text>}
+          />
+        )}
       </Screen>
     );
   }
@@ -411,7 +388,18 @@ export default function PlayerScreen() {
         <View style={{ width: 40 }} />
       </View>
 
-      {video.youtubeId ? <YouTubeEmbed youtubeId={video.youtubeId} /> : <DemoVideoPlayer startAt={startAt} onPersist={handlePersist} />}
+      {video.youtubeId ? (
+        <YouTubeEmbed youtubeId={video.youtubeId} />
+      ) : video.isDemo ? (
+        <DemoVideoPlayer startAt={startAt} onPersist={handlePersist} />
+      ) : (
+        <View style={{ paddingHorizontal: 20, marginTop: 8 }}>
+          <Notice
+            title="Sem fonte de reprodução"
+            body="Este conteúdo não tem um player oficial associado. Você ainda pode usar o Mind AI se houver transcrição."
+          />
+        </View>
+      )}
 
       <View style={{ paddingHorizontal: 20, paddingTop: 16 }}>
         <Text variant="heading">{video.title}</Text>

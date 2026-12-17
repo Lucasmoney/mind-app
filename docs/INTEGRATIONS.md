@@ -460,7 +460,7 @@ structured output, batch e `service_tier` (flex/priority). Também avisa que a c
 
 ## 4. Autenticação e banco
 
-Estado atual (16/12/2026): o backend principal foi implementado em `services/api` com **Fastify 5 + Prisma 7 + PostgreSQL 17** (36 modelos, migração, seed e 69 testes). `supabase/migrations/001_init.sql` traz a alternativa gerenciada com RLS, escrita mas **não executada** neste ambiente. A escolha do projeto foi Postgres + Prisma; as duas opções continuam documentadas abaixo para comparação.
+Estado atual (16/12/2026): o backend principal foi implementado em `services/api` com **Fastify 5 + Prisma 7 + PostgreSQL 17** (38 modelos, migração, seed e 69 testes). `supabase/migrations/001_init.sql` traz a alternativa gerenciada com RLS, escrita mas **não executada** neste ambiente. A escolha do projeto foi Postgres + Prisma; as duas opções continuam documentadas abaixo para comparação.
 
 ### 4.1 PostgreSQL + Prisma (escolha do projeto)
 

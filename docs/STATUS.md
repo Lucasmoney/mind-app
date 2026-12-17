@@ -1,16 +1,16 @@
 ﻿# MIND — Status da entrega
 
-Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** parcial · **⛔** bloqueado por credencial externa · **➖** fora de escopo.
+Atualizado em 17/12/2026 (Fase 2). Legenda: **✅** completo e verificado · **🟡** parcial · **⛔** bloqueado por credencial externa · **➖** fora de escopo.
 
 ## 1. Resumo
 
-- App mobile Expo SDK 58 com 5 abas e 18 telas/fluxos de stack.
-- Domínio compartilhado com **62 testes**.
-- Stores do app com **16 testes**.
-- API Fastify/Prisma/Postgres com **69 testes** (41 unitários + 28 de integração em Postgres real).
-- **147 testes passando** em uma execução com banco; sem banco, **119 passam e 28 são pulados** (nunca simulados).
-- Bundle Android do app compila com Metro.
-- APK Android arm64 de release gerado localmente (38,9 MB, assinado com debug keystore).
+- App mobile Expo SDK 58 com 5 abas e 19 fluxos de stack.
+- Domínio compartilhado (`@mind/core`) com **62 testes**.
+- Stores e sessão do app com **16 testes**.
+- API Fastify/Prisma/Postgres + OAuth Google: suíte própria com **124 testes**.
+- **201 testes passando** em uma execução com Postgres real. Sem banco, **165 passam e 36 são pulados** (nunca simulados).
+- Bundle Android compila com Metro.
+- **APK universal** de release gerado localmente (109,1 MB, assinado com debug keystore).
 - Typecheck limpo no app, no core e na API.
 - Nenhuma verificação em dispositivo físico/emulador neste ambiente.
 
@@ -18,91 +18,110 @@ Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** par
 
 | Módulo | Status | Evidência / lacuna |
 |---|---|---|
-| Navegação em 5 abas | ✅ | Expo Router, tab bar própria; bundle Metro OK |
-| Home (referência A) | ✅ | Header, busca, chips, área central com espaço negativo, continuar assistindo, descobertas limitadas |
-| Explorar + filtros | ✅ | 28 categorias, tipos, categorias ocultas, canais, palavras bloqueadas, duração, Shorts, infantis |
-| Busca | ✅ | Vídeos, canais, temas, filtros de duração/educativo/assistidos |
-| Player próprio | ✅ | `expo-video` no clipe demo, seek, ±10 s, velocidade, tela cheia, legendas quando a mídia oferece, progresso persistido |
-| Player YouTube oficial | ✅ código / ⛔ ao vivo | WebView com embed oficial + Referer; sem ID real nem rede de vídeo no build |
-| Mind AI (6 abas) | ✅ modo local / ⛔ provedor | Resumo, mapa, chat, explicar, quiz, aplicar; extrativo sempre rotulado |
-| Comparação de conteúdos | ✅ | Multi-seleção por transcrição |
+| Navegação em 5 abas | ✅ | Expo Router; bundle Metro OK |
+| Home | ✅ | Continuar assistindo, descobertas limitadas, YouTube real quando configurado |
+| Explorar | ✅ | Categorias disparam busca real; curadoria local sobre resultados oficiais; filtros persistidos |
+| Busca | ✅ | Debounce, paginação oficial, canais reais, filtros, quota com mensagem |
+| Player próprio | ✅ | Clipe demo local, seek, ±10 s, velocidade, tela cheia, legendas quando disponíveis |
+| Player YouTube oficial | ✅ código / ⛔ ao vivo | WebView com embed oficial, Referer e `origin`, fallback "Abrir no YouTube"; sem rede/chave real neste ambiente |
+| Miniaturas e canais reais | ✅ | URL oficial com fallback para arte procedural e monograma |
+| Mind AI (7 fluxos) | ✅ modo local / ⛔ provedor | Resumo, mapa, chat, explicar, quiz, aplicar, comparar; análise de metadados rotulada |
 | Biblioteca | ✅ | Salvos, histórico, resumos, mapas, anotações, conceitos, coleções |
 | Segundo cérebro | ✅ | Conceitos, conexões aceitas/sugeridas/rejeitadas |
-| Música | 🟡 | Fila, playlists, favoritos e player local em background; sem serviço comercial (não há API pública do YouTube Music) |
+| Conta Google / Meus canais | ✅ código / ⛔ ao vivo | Conectar, status, inscrições, playlists, desconectar; falta credencial real |
+| Música | ✅ local + externo | 4 faixas próprias, playlists pessoais, fila, player em background, referências e links YouTube Music |
 | Progresso / árvore | ✅ | Nível, XP, moedas, estatísticas, 11 áreas, equipamentos, mascotes |
-| Missões | ✅ | Diárias, semanais, desafios, criadas por vídeo; sem streak punitiva |
-| Loja | 🟡 | Equipamentos, mascotes, cosméticos e recompensas pessoais. Poções/cosméticos ainda não têm efeito aplicado |
+| Missões | ✅ | Diárias, semanais, desafios e criadas por vídeo; sem streak punitiva |
+| Loja | ✅ | Equipamentos, mascotes e recompensas pessoais |
 | Perfil / conquistas | ✅ | Personagem, inventário, conquistas, equipar itens |
-| Personalização do personagem | 🟡 | Equipamentos mudam a silhueta; cabelo/roupas/aparência ainda não |
-| Ovos / chocar | 🟡 | Modelo e inventário suportam; fluxo de chocar não implementado |
-| Onboarding | ✅ | 3 passos, pular, categorias, mix, personagem |
-| Auth online | ✅ código / 🟡 sync | Registro/login/logout/restauração/refresh; sincronização da biblioteca/economia com o servidor ainda não |
+| Personalização do personagem | 🟡 | Equipamentos mudam a silhueta; cabelo/roupas ainda não |
+| Ovos / chocar | 🟡 | Modelo suporta; fluxo não implementado |
+| Onboarding | ✅ | 3 passos, pular, conta online opcional |
+| Auth online | ✅ | Registro/login/logout/restauração/refresh automático; sync da biblioteca ainda não |
 | Configurações e privacidade | ✅ | Preferências, IA, exportar JSON, apagar dados, lembretes locais |
-| Conta local | ✅ | SQLite; exportação e exclusão |
 
 ## 3. Conteúdo e integrações
 
 | Recurso | Status | Observação |
 |---|---|---|
-| Catálogo demo | ✅ | 20 vídeos fictícios marcados `isDemo`, 5 transcrições de amostra |
-| Busca real YouTube | ⛔ | Código da API pronto; falta `YOUTUBE_API_KEY` |
-| Embed YouTube | ✅ código | Requer rede e vídeo incorporável; não testado ao vivo |
-| Legendas oficiais de terceiros | ➖ | Impossível pela API oficial; importação SRT/VTT implementada |
-| IA generativa | ⛔ | Código pronto; falta chave de provedor |
-| IA extrativa local | ✅ | Funciona offline, sempre rotulada |
-| Música | 🟡 | 4 faixas instrumentais próprias geradas por script |
-| Música de serviço comercial | ➖ | Sem API pública de reprodução do YouTube Music |
+| YouTube Data API v3 | ✅ código / ⛔ ao vivo | `search.list`, `videos.list`, `channels.list`, paginação, cache, quota; falta `YOUTUBE_API_KEY` |
+| Player embed oficial | ✅ código | Sem download, scraping, remoção de anúncios ou overlays |
+| Canais oficiais | ✅ código | `/v1/channels` busca e faz cache de metadados |
+| Canais inscritos | ✅ código / ⛔ ao vivo | OAuth `youtube.readonly`; falta credencial Google |
+| Playlists do YouTube | ✅ código / ⛔ ao vivo | Mesmo OAuth |
+| Legendas de terceiros | ➖ | API oficial exige OAuth do dono; SRT/VTT do usuário é suportado |
+| IA generativa | ⛔ | Código e adapters prontos; falta chave de provedor |
+| IA extrativa local | ✅ | Offline, sempre rotulada |
+| IA com metadados | ✅ código | Título/descrição, sem timestamps inventados, aviso explícito |
+| Música comercial | ➖ | YouTube Music não tem API pública; links oficiais + referências salvas |
 
 ## 4. Backend
 
 | Área | Status |
 |---|---|
 | Fastify 5 + Prisma 7 + PostgreSQL 17 | ✅ |
-| 36 modelos, migração, seed | ✅ |
+| 38 modelos, 4 migrações, seed | ✅ |
 | Auth Argon2id + JWT + refresh rotativo com detecção de reuso | ✅ testado |
+| OAuth Google (PKCE, state único, tokens AES-256-GCM) | ✅ testado com mocks e banco |
 | Isolamento por usuário (404) | ✅ testado com Postgres real |
 | Economia server-authoritative + ledger idempotente | ✅ testado, inclusive concorrência |
 | Missões, loja, inventário, recompensas pessoais | ✅ |
 | Biblioteca, conhecimento, quiz, progresso, histórico | ✅ |
-| IA com adapters e validação da saída | ✅ código; chamadas reais ⛔ |
-| YouTube Data API oficial | ✅ código; dados reais ⛔ |
+| IA com adapters e validação da saída | ✅ código |
+| YouTube Data API oficial | ✅ código |
 | Upload de SRT/VTT | ✅ |
 | Exportar / excluir conta | ✅ testado |
-| Supabase RLS (alternativa) | 🟡 escrita; não executada |
+| Supabase RLS (alternativa) | 🟡 escrito; não executado |
 
-## 5. Verificação executada
+## 5. Política do YouTube e economia
+
+Regra aplicada no núcleo, na API e no app:
+
+- Assistir, curtir, compartilhar, inscrever-se, comentar ou interagir com o player **não gera XP nem moedas**.
+- O player não dispara nenhuma recompensa.
+- A API recusa atividades `watch_*` e aliases (`like`, `share`, `subscribe`, `comment`) com erro de política.
+- Missões foram reescritas para atividades próprias do MIND: notas, mapas mentais, quizzes, aplicação, projetos.
+- Recompensas continuam existindo para esforço independente (missões, projetos, aplicação), com ledger no servidor.
+
+## 6. Verificação executada
 
 | Comando | Resultado |
 |---|---|
-| `npx vitest run` (com `TEST_DATABASE_URL`) | **147/147** |
-| API sem banco | 41 passam, 28 pulados |
+| `npx vitest run` (com `TEST_DATABASE_URL`) | **201/201** |
+| `npx vitest run` (sem banco) | 165 passam, 36 pulados |
 | `npm run typecheck -w @mind/core` | ✅ |
 | `npm run typecheck -w @mind/api` | ✅ |
 | `npx tsc --noEmit` em `apps/mobile` (com `noUnusedLocals`) | ✅ |
-| `npx expo export --platform android` | ✅ bundle Android gerado pelo Metro |
-| `gradlew assembleRelease` (arm64, caminho curto no Windows) | ✅ APK de release gerado e assinado com debug keystore |
-| `npm run test -w @mind/api` em Postgres real | ✅ 69/69 |
+| `npx expo export --platform android` | ✅ bundle Android pelo Metro |
+| `gradlew assembleRelease` (caminho curto no Windows) | ✅ APK universal de release, 109,1 MB |
+| `npm run test -w @mind/api` em Postgres real | ✅ 124/124 |
 
-## 6. O que não foi possível verificar aqui
+## 7. Não verificado / bloqueado
 
-- Execução em Android/iOS real ou emulador (não há emulador/JDK configurado neste ambiente).
-- Reprodução real do embed do YouTube e chamadas reais de IA (sem chaves/rede).
-- IPA de iOS (exige macOS/Xcode ou build EAS com conta Apple). O APK Android arm64 foi gerado, mas assinado com debug keystore: não serve para loja.
+- Execução em Android/iOS real ou emulador (sem emulador/JDK no ambiente de trabalho original).
+- Busca e reprodução reais do YouTube (sem `YOUTUBE_API_KEY` e sem rede de vídeo no build).
+- Fluxo OAuth ao vivo com o Google (sem credenciais e conta de teste).
+- Chamadas reais de IA (sem chave de provedor).
+- IPA de iOS (exige macOS/Xcode ou EAS com conta Apple).
+- APK assinado para loja (o atual usa debug keystore).
 - RLS do Supabase (sem projeto/CLI).
-- Sincronização automática app↔servidor.
-- `expo-doctor`: 19/20 verificações. A única pendência é `react` 19.3.1 em vez de 19.3.0 (patch esperado pelo SDK 58). Preferimos uma única cópia de React a uma duplicata nativa; revalidar em dispositivo.
+- Sincronização automática app↔servidor da biblioteca/economia.
+- `expo-doctor`: 19/20. Única pendência: `react` 19.3.1 em vez de 19.3.0 (patch esperado pelo SDK 58); uma cópia única de React foi preferida a uma duplicata nativa.
 
-## 7. Credenciais necessárias para ativar o restante
+## 8. Credenciais necessárias
 
 | Recurso | Variável (backend) |
 |---|---|
 | YouTube real | `YOUTUBE_API_KEY` |
+| Conta Google | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_TOKEN_ENCRYPTION_KEY` |
 | IA | `OPENAI_API_KEY` ou `ANTHROPIC_API_KEY` ou `GEMINI_API_KEY` |
 | Banco | `DATABASE_URL` |
-| Auth | `JWT_ACCESS_SECRET` |
+| Auth MIND | `JWT_ACCESS_SECRET` |
 | Builds | conta Expo/EAS, Apple Developer, Google Play |
 | Supabase | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (alternativa) |
 
-## 8. Conclusão honesta
+Passo a passo: [INTEGRATION_SETUP.md](INTEGRATION_SETUP.md).
 
-O MIND é um aplicativo real e executável em termos de código, bundle e regras testadas. As três experiências estão implementadas na estrutura do app e no backend. O que falta é majoritariamente o que depende de credenciais (vídeo real, IA generativa, builds) e uma integração de sincronização entre o cache local e a API. Nada foi declarado concluído apenas por estar bonito: cada item marcado ✅ tem teste, typecheck ou bundle como evidência, e os limites estão acima.
+## 9. Conclusão honesta
+
+A Fase 2 conectou o app existente ao conteúdo real do YouTube em código (busca, canais, miniaturas, paginação, player oficial), adicionou OAuth Google no backend e no app, IA com contexto real e modo de metadados declarado, integração musical externa honesta e a correção de política da economia. O que ainda não foi exercitado ao vivo depende de credenciais que não estão nesta máquina; isso está listado acima, não escondido.

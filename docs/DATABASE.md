@@ -4,7 +4,7 @@
 
 - **PostgreSQL 17** em produção/desenvolvimento (`services/api/docker-compose.yml`).
 - **Prisma 7** como ORM e ferramenta de migração (`services/api/prisma/schema.prisma`).
-- **36 modelos** + enums, relações, cascatas e índices.
+- **38 modelos** + enums, relações, cascatas e índices.
 - Migração inicial em `services/api/prisma/migrations/`.
 - Seed de demonstração em `services/api/prisma/seed.ts`.
 - Alternativa gerenciada: `supabase/migrations/001_init.sql`, com RLS.
@@ -20,6 +20,8 @@ O celular guarda um **cache offline** em SQLite (`expo-sqlite/kv-store`, um docu
 | `refresh_tokens` | Token opaco hasheado, família, rotação, revogação |
 | `profiles` | Nível, XP, moedas, título, equipados, mascote ativa |
 | `user_preferences` | Categorias, filtros, mix, autoplay, lembretes |
+| `google_accounts` | Tokens OAuth Google criptografados (AES-256-GCM) |
+| `oauth_states` | State de uso único + PKCE, expira em 10 min |
 
 ### Conteúdo
 | Tabela | Papel |

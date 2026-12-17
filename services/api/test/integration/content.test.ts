@@ -72,17 +72,30 @@ describeWithDatabase('estados não configurados (integração)', () => {
     expect(response.json().error.details.setupHint).toBeTruthy();
   });
 
-  it('IA sem transcrição responde 422 transcript_unavailable', async () => {
+  it('IA sem transcrição: resumo usa metadados (503 sem provedor) e chat exige transcrição (422)', async () => {
     const user = await registerUser(ctx.app);
     const video = await createVideoFixture(ctx.prisma);
-    const response = await ctx.app.inject({
+
+    // Summary may analyze title/description only. Without a configured provider
+    // the honest answer is 503, not a fabricated summary.
+    const summary = await ctx.app.inject({
       method: 'POST',
       url: '/v1/ai/summary',
       headers: user.headers,
       payload: { videoId: video.id },
     });
-    expect(response.statusCode).toBe(422);
-    expect(response.json().error.code).toBe('transcript_unavailable');
+    expect(summary.statusCode).toBe(503);
+    expect(summary.json().error.code).toBe('provider_not_configured');
+
+    // Chat must quote the video, so it still refuses without a transcript.
+    const chat = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/ai/chat',
+      headers: user.headers,
+      payload: { videoId: video.id, question: 'Qual é a ideia principal?' },
+    });
+    expect(chat.statusCode).toBe(422);
+    expect(chat.json().error.code).toBe('transcript_unavailable');
   });
 
   it('upload de SRT pelo usuário cria e devolve a transcrição', async () => {

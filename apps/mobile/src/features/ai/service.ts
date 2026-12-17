@@ -44,6 +44,7 @@ export interface AiSuccess<T> {
   value: T;
   mode: AiMode;
   notice: string;
+  grounding?: 'transcript' | 'metadata_only';
 }
 
 export type AiOutcome<T> = AiSuccess<T> | { ok: false; error: AiFailure };
@@ -51,6 +52,8 @@ export type AiOutcome<T> = AiSuccess<T> | { ok: false; error: AiFailure };
 const LOCAL_NOTICE =
   'Modo local (extrativo): o conteúdo foi organizado a partir da transcrição, sem modelo generativo.';
 const API_NOTICE = 'Gerado pelo Mind AI a partir da transcrição.';
+const METADATA_NOTICE =
+  'Análise limitada ao título e à descrição: não há transcrição, então o Mind AI não viu o vídeo.';
 
 function unavailable(): AiOutcome<never> {
   return {
@@ -108,23 +111,36 @@ function requireTranscript(transcript: Transcript | null | undefined): AiOutcome
 export async function aiSummary(
   transcript: Transcript | null | undefined,
   mode: SummaryMode,
+  videoId?: string,
 ): Promise<AiOutcome<SummaryContent>> {
-  const guard = requireTranscript(transcript);
-  if (!guard.ok) return guard;
+  const usable = transcriptIsUsable(transcript);
+  if (!usable && (!videoId || !isApiConfigured)) return unavailable();
   if (isApiConfigured) {
     try {
-      const raw = await callApi<unknown>('/v1/ai/summary', { videoId: transcript!.videoId, mode, transcript });
-      const parsed = parseSummaryContent(raw);
+      const raw = await callApi<{ content?: unknown; grounding?: string }>('/v1/ai/summary', {
+        videoId: transcript?.videoId ?? videoId,
+        mode,
+        ...(usable ? { transcript } : {}),
+      });
+      const parsed = parseSummaryContent(raw.content);
       if (!parsed.ok) {
         return { ok: false, error: aiFailure('invalid_model_output', 'O Mind AI devolveu um resumo inválido.', true) };
       }
-      return fromApi(parsed.value);
+      const grounding = raw.grounding === 'metadata_only' ? 'metadata_only' : 'transcript';
+      return {
+        ok: true,
+        value: parsed.value,
+        mode: 'api',
+        grounding,
+        notice: grounding === 'metadata_only' ? METADATA_NOTICE : API_NOTICE,
+      };
     } catch (error) {
       const failure = apiFailure(error);
       if (failure.code !== 'provider_not_configured') return { ok: false, error: failure };
     }
   }
-  return local(localSummary(transcript!, mode));
+  if (!usable) return unavailable();
+  return local(localSummary(transcript, mode));
 }
 
 export async function aiMindMap(transcript: Transcript | null | undefined): Promise<AiOutcome<MindMapDraft>> {
@@ -196,13 +212,13 @@ export async function aiChat(
   }
   if (isApiConfigured) {
     try {
-      const raw = await callApi<unknown>('/v1/ai/chat', {
+      const raw = await callApi<{ answer?: unknown }>('/v1/ai/chat', {
         videoId: transcript!.videoId,
         question,
         history,
         transcript,
       });
-      const parsed = parseChatAnswer(raw);
+      const parsed = parseChatAnswer(raw.answer);
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Resposta inválida.', true) };
       return fromApi(parsed.value);
     } catch (error) {
@@ -222,13 +238,13 @@ export async function aiExplain(
   if (!guard.ok) return guard;
   if (isApiConfigured) {
     try {
-      const raw = await callApi<unknown>('/v1/ai/explain', {
+      const raw = await callApi<{ answer?: string }>('/v1/ai/explain', {
         videoId: transcript!.videoId,
         concept,
         style,
         transcript,
       });
-      const parsed = parseChatAnswer(raw);
+      const parsed = parseChatAnswer({ answer: raw.answer ?? '', references: [] });
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Explicação inválida.', true) };
       return fromApi(parsed.value);
     } catch (error) {

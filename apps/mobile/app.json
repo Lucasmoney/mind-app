@@ -46,7 +46,8 @@
       ],
       "expo-video",
       "expo-font",
-      "expo-sharing"
+      "expo-sharing",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

@@ -8,7 +8,7 @@ projeto Supabase gerenciado (Auth + Data API + RLS).
 
 - `migrations/001_init.sql`: espelho exato do schema Prisma
   (`services/api/prisma/schema.prisma`) mais **Row Level Security habilitado em
-  todas as 36 tabelas**, com políticas por `auth.uid()`.
+  todas as tabelas**, com políticas por `auth.uid()`.
 
 ## Regras de segurança embutidas no SQL
 

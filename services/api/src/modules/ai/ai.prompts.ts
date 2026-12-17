@@ -49,6 +49,40 @@ export function summaryPrompt(mode: SummaryMode, transcript: Transcript): string
   ].join('\n\n');
 }
 
+export interface VideoContext {
+  title: string;
+  channelName: string;
+  description: string;
+  durationSeconds?: number;
+}
+
+export function videoContextBlock(video: VideoContext): string {
+  return [
+    `Título: ${video.title}`,
+    `Canal: ${video.channelName}`,
+    ...(video.durationSeconds ? [`Duração: ${formatTimestamp(video.durationSeconds)}`] : []),
+    `Descrição: ${video.description.slice(0, 4000) || '(vazia)'}`,
+  ].join('\n');
+}
+
+/**
+ * Used only when no transcript exists. It may analyze public metadata, but it
+ * must never pretend to have watched the video.
+ */
+export function summaryMetadataPrompt(mode: SummaryMode, video: VideoContext): string {
+  return [
+    GROUNDING_RULES,
+    'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
+    'Não afirme o que o vídeo mostra, não invente argumentos, exemplos ou momentos, e NÃO cite timestamps.',
+    'A visão geral deve começar dizendo que a análise é limitada ao título e à descrição.',
+    SUMMARY_MODE_INSTRUCTION[mode],
+    jsonShape(
+      '{"centralIdea": string, "overview": string, "keyPoints": string[], "concepts": string[], "arguments": string[], "examples": string[], "conclusion": string, "timestamps": []}',
+    ),
+    `Metadados do vídeo:\n${videoContextBlock(video)}`,
+  ].join('\n\n');
+}
+
 const EXPLAIN_STYLES: Record<string, string> = {
   simple: 'Explique em linguagem simples, como para alguém sem base no assunto.',
   examples: 'Explique usando os exemplos concretos que aparecem na transcrição.',

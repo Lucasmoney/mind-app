@@ -7,7 +7,10 @@ import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
 import { IconButton } from '@/components/ui/IconButton';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { VIDEO_BY_ID } from '@/data/demo/catalog';
+import { Button } from '@/components/ui/Button';
+import { Notice } from '@/components/ui/Notice';
+import { isApiConfigured } from '@/services/apiClient';
+import { useVideo } from '@/features/content/useVideo';
 import { useTranscript } from '@/features/ai/useTranscript';
 import { TranscriptGate } from '@/features/ai/TranscriptGate';
 import { SummaryPanel } from '@/features/ai/SummaryPanel';
@@ -29,15 +32,19 @@ const TABS = [
 export default function AiScreen() {
   const { videoId, tab } = useLocalSearchParams<{ videoId: string; tab?: string }>();
   const router = useRouter();
-  const video = videoId ? VIDEO_BY_ID[videoId] : undefined;
+  const { video, loading: videoLoading } = useVideo(videoId);
   const { transcript, importing, importFile } = useTranscript(videoId ?? '');
   const [active, setActive] = useState(TABS.some((item) => item.id === tab) ? (tab as string) : 'summary');
+  const [metadataMode, setMetadataMode] = useState(false);
 
   if (!video) {
     return (
       <Screen>
         <IconButton accessibilityLabel="Voltar" icon={<ArrowLeft size={21} color={colors.text} />} onPress={() => router.back()} />
-        <EmptyState title="Vídeo não encontrado" description="Não há conteúdo para analisar." />
+        <EmptyState
+          title={videoLoading ? 'Carregando…' : 'Vídeo não encontrado'}
+          description={videoLoading ? 'Buscando metadados oficiais.' : 'Não há conteúdo para analisar.'}
+        />
       </Screen>
     );
   }
@@ -113,7 +120,28 @@ export default function AiScreen() {
             {active === 'apply' ? <ApplyPanel videoId={video.id} transcript={transcript} categoryId={video.categoryIds[0]} /> : null}
           </>
         ) : (
-          <TranscriptGate onImport={() => void importFile()} importing={importing} />
+          <>
+            <TranscriptGate onImport={() => void importFile()} importing={importing} />
+            {active === 'summary' && !video.isDemo && isApiConfigured ? (
+              metadataMode ? (
+                <View style={{ marginTop: 18, gap: 14 }}>
+                  <Notice
+                    title="Análise limitada"
+                    body="Sem transcrição, o Mind AI analisa apenas o título, o canal e a descrição. Isso não é um resumo do vídeo."
+                  />
+                  <SummaryPanel videoId={video.id} transcript={null} categoryId={video.categoryIds[0]} />
+                </View>
+              ) : (
+                <Button
+                  label="Analisar apenas título e descrição"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => setMetadataMode(true)}
+                  style={{ marginTop: 14 }}
+                />
+              )
+            ) : null}
+          </>
         )}
       </View>
     </Screen>

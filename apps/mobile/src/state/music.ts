@@ -7,9 +7,18 @@ import { uid } from '@/lib/format';
 
 type RepeatMode = 'off' | 'one' | 'all';
 
+export interface MusicReference {
+  id: string;
+  title: string;
+  artist?: string;
+  url: string;
+  addedAt: string;
+}
+
 interface MusicStore {
   favorites: string[];
   playlists: Playlist[];
+  references: MusicReference[];
   recent: string[];
   queue: string[];
   currentIndex: number;
@@ -23,6 +32,8 @@ interface MusicStore {
   createPlaylist: (name: string) => Playlist;
   addTrackToPlaylist: (playlistId: string, trackId: string) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  addReference: (input: { title: string; artist?: string; url: string }) => boolean;
+  removeReference: (id: string) => void;
   setRepeat: (mode: RepeatMode) => void;
   toggleShuffle: () => void;
   resetMusic: () => void;
@@ -31,6 +42,7 @@ interface MusicStore {
 const initial = {
   favorites: [] as string[],
   playlists: SYSTEM_PLAYLISTS,
+  references: [] as MusicReference[],
   recent: [] as string[],
   queue: [] as string[],
   currentIndex: 0,
@@ -134,6 +146,36 @@ export const useMusicStore = create<MusicStore>()(
 
       setRepeat: (repeat) => set({ repeat }),
       toggleShuffle: () => set({ shuffle: !get().shuffle }),
+
+      addReference: (input) => {
+        const url = input.url.trim();
+        let valid = false;
+        try {
+          const parsed = new URL(url);
+          valid =
+            ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'].includes(parsed.hostname) &&
+            (parsed.protocol === 'https:' || parsed.protocol === 'http:');
+        } catch {
+          valid = false;
+        }
+        if (!valid) return false;
+        set({
+          references: [
+            {
+              id: uid('music-ref'),
+              title: input.title.trim() || 'Referência musical',
+              ...(input.artist?.trim() ? { artist: input.artist.trim() } : {}),
+              url,
+              addedAt: new Date().toISOString(),
+            },
+            ...get().references,
+          ],
+        });
+        return true;
+      },
+
+      removeReference: (id) => set({ references: get().references.filter((item) => item.id !== id) }),
+
       resetMusic: () => set({ ...initial }),
     }),
     { name: 'mind.music', storage: mindStorage, version: 1 },

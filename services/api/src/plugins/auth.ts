@@ -13,6 +13,7 @@ declare module '@fastify/jwt' {
 declare module 'fastify' {
   interface FastifyInstance {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    authenticateOptional: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
   interface FastifyRequest {
     userId: string;
@@ -42,6 +43,19 @@ export async function registerAuth(app: FastifyInstance, config: AppConfig): Pro
       throw unauthorized('Token de acesso ausente ou inválido.', 'invalid_token');
     }
     request.userId = request.user.sub;
+  });
+
+  app.decorate('authenticateOptional', async (request: FastifyRequest, _reply: FastifyReply) => {
+    if (!request.headers.authorization) {
+      request.userId = '';
+      return;
+    }
+    try {
+      await request.jwtVerify();
+      request.userId = request.user.sub;
+    } catch {
+      request.userId = '';
+    }
   });
 }
 

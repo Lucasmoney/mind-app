@@ -10,6 +10,7 @@ import { healthRoutes } from './modules/health/health.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { meRoutes } from './modules/me/me.routes.js';
 import { videoRoutes } from './modules/videos/videos.routes.js';
+import { channelRoutes } from './modules/channels/channels.routes.js';
 import { progressRoutes } from './modules/progress/progress.routes.js';
 import { libraryRoutes } from './modules/library/library.routes.js';
 import { knowledgeRoutes } from './modules/knowledge/knowledge.routes.js';
@@ -20,6 +21,7 @@ import { shopRoutes } from './modules/shop/shop.routes.js';
 import { aiRoutes } from './modules/ai/ai.routes.js';
 import { transcriptRoutes } from './modules/transcripts/transcripts.routes.js';
 import { musicRoutes } from './modules/music/music.routes.js';
+import { googleRoutes } from './modules/google/google.routes.js';
 
 export interface BuildAppOptions {
   config?: AppConfig;
@@ -101,6 +103,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(authRoutes, { prefix: '/v1/auth', prisma, config });
   await app.register(meRoutes, { prefix: '/v1/me', prisma, config });
   await app.register(videoRoutes, { prefix: '/v1/videos', prisma, config });
+  await app.register(channelRoutes, { prefix: '/v1/channels', prisma, config });
   await app.register(progressRoutes, { prefix: '/v1', prisma, config });
   await app.register(libraryRoutes, { prefix: '/v1/library', prisma, config });
   await app.register(knowledgeRoutes, { prefix: '/v1/knowledge', prisma, config });
@@ -111,6 +114,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(aiRoutes, { prefix: '/v1/ai', prisma, config });
   await app.register(transcriptRoutes, { prefix: '/v1/transcripts', prisma, config });
   await app.register(musicRoutes, { prefix: '/v1/music', prisma, config });
+  await app.register(googleRoutes, { prefix: '/v1/google', prisma, config });
 
   app.addHook('onClose', async () => {
     if (ownsPrisma) await prisma.$disconnect();

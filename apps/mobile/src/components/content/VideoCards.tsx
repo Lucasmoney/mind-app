@@ -3,7 +3,7 @@ import { Bookmark, BookmarkCheck, Play } from 'lucide-react-native';
 import type { Video } from '@mind/core';
 import { colors, fonts, radius, space } from '@/design/tokens';
 import { Text } from '@/components/ui/Text';
-import { Artwork } from './Artwork';
+import { Thumbnail } from './Thumbnail';
 import { formatDuration, formatViews, relativeDate } from '@/lib/format';
 
 interface VideoPosterProps {
@@ -24,7 +24,7 @@ export function VideoPoster({ video, progress, saved, onPress, onToggleSave, hei
         onPress={onPress}
         style={({ pressed }) => [styles.poster, { opacity: pressed ? 0.85 : 1 }]}
       >
-        <Artwork seed={`${video.id}:${video.categoryIds[0] ?? 'mind'}`} height={height} />
+        <Thumbnail video={video} height={height} />
         <View style={styles.duration}>
           <Text style={{ fontFamily: fonts.medium, fontSize: 10, color: colors.text }}>
             {formatDuration(video.durationSeconds)}
@@ -93,7 +93,7 @@ export function VideoRow({ video, index, progress, saved, onPress, onToggleSave 
         </Text>
       ) : null}
       <View style={styles.thumb}>
-        <Artwork seed={`${video.id}:${video.categoryIds[0] ?? 'mind'}`} height={64} quiet />
+        <Thumbnail video={video} height={64} quiet />
         <View style={styles.durationSmall}>
           <Text style={{ fontFamily: fonts.medium, fontSize: 9, color: colors.text }}>
             {formatDuration(video.durationSeconds)}

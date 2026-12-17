@@ -11,8 +11,10 @@ import { VideoRow } from '@/components/content/VideoCards';
 import { Sheet } from '@/components/ui/Sheet';
 import { Field } from '@/components/ui/Field';
 import { Segmented } from '@/components/ui/Segmented';
-import { VIDEOS, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
+import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
+import { useContentStore } from '@/state/content';
+import { useVideoResolver } from '@/features/content/useVideo';
 
 export default function CollectionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -23,6 +25,8 @@ export default function CollectionScreen() {
   const addConcept = useLibraryStore((state) => state.addConceptToCollection);
   const deleteCollection = useLibraryStore((state) => state.deleteCollection);
   const collection = collections.find((item) => item.id === id);
+  const cachedVideos = useContentStore((state) => state.videos);
+  const resolve = useVideoResolver();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mode, setMode] = useState('video');
   const [query, setQuery] = useState('');
@@ -37,7 +41,8 @@ export default function CollectionScreen() {
   }
 
   const term = query.trim().toLocaleLowerCase();
-  const filteredVideos = VIDEOS.filter((video) =>
+  const allVideos = [...new Map([...Object.values(cachedVideos), ...VIDEOS].map((video) => [video.id, video])).values()];
+  const filteredVideos = allVideos.filter((video) =>
     `${video.title} ${video.channelName}`.toLocaleLowerCase().includes(term),
   );
   const filteredConcepts = concepts.filter((concept) =>
@@ -89,7 +94,7 @@ export default function CollectionScreen() {
           />
         ) : (
           collection.videoIds.map((videoId) => {
-            const video = VIDEO_BY_ID[videoId];
+            const video = resolve(videoId);
             if (!video) return null;
             return (
               <VideoRow

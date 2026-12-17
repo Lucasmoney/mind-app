@@ -8,7 +8,7 @@ Aplicativo mobile que une vídeos com intenção, aprendizagem ativa com IA e um
 
 - App funcional com 5 abas, player, busca, biblioteca, Mind AI, música local, missões, loja, perfil, progresso e configurações.
 - Domínio compartilhado (`@mind/core`) com economia, missões, recomendações, árvore de conhecimento, mapas mentais, quiz e validação de IA.
-- API completa com autenticação, PostgreSQL, 36 tabelas, economia server-authoritative e testes.
+- API completa com autenticação, PostgreSQL, 38 tabelas, economia server-authoritative e testes.
 - Catálogo de demonstração claramente marcado, clipe e faixas próprias geradas por script.
 
 O que depende de chaves externas está em [docs/STATUS.md](docs/STATUS.md).
@@ -106,10 +106,10 @@ npx eas-cli@latest build --platform ios --profile preview
 
 ### APK já gerado
 
-`deliverables/MIND-0.1.0-arm64.apk` — 38,9 MB, Android 7+, arm64-v8a, assinado com a chave de debug do Android. Serve para instalar e testar no celular; **não é um artefato de loja**. Para instalar:
+`deliverables/MIND-0.1.0-universal.apk` — 109,1 MB, Android 7+, todas as ABIs (arm64, armv7, x86, x86_64), assinado com a chave de debug do Android. Serve para instalar e testar no celular; **não é um artefato de loja**. Para instalar:
 
 ```powershell
-adb install deliverables\MIND-0.1.0-arm64.apk
+adb install deliverables\MIND-0.1.0-universal.apk
 # ou envie o arquivo para o celular e abra com "Instalar de fontes desconhecidas"
 ```
 
@@ -133,8 +133,10 @@ MIND/
 | [docs/PRODUCT.md](docs/PRODUCT.md) | Visão, princípios, loop e módulos |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | Quiet Interface: tokens, tipografia, componentes |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Decisões técnicas, camadas e fluxos |
-| [docs/DATABASE.md](docs/DATABASE.md) | 36 tabelas, relações e invariantes |
+| [docs/DATABASE.md](docs/DATABASE.md) | 38 tabelas, relações e invariantes |
 | [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) | YouTube, música, IA, banco e Expo com fontes oficiais |
+| [docs/INTEGRATION_SETUP.md](docs/INTEGRATION_SETUP.md) | Passo a passo para configurar Google, YouTube, IA e banco |
+| [docs/PHASE2_AUDIT.md](docs/PHASE2_AUDIT.md) | Diagnóstico da Fase 2 sobre o projeto existente |
 | [docs/SECURITY_PRIVACY.md](docs/SECURITY_PRIVACY.md) | Modelo de segurança, ameaças e limites |
 | [docs/STATUS.md](docs/STATUS.md) | O que está completo, parcial ou bloqueado |
 

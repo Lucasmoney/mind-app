@@ -18,14 +18,14 @@ export const videoRoutes: FastifyPluginAsync<VideoRoutesOptions> = async (app, o
     youtube: createYoutubeProvider({ apiKey: options.config.youtube.apiKey }),
   });
 
-  app.addHook('preHandler', app.authenticate);
-
-  app.get('/', async (request) => {
+  // Public discovery: official metadata is public. It is rate-limited by IP.
+  app.get('/', { config: { rateLimit: { max: 40, timeWindow: '1 minute' } } }, async (request) => {
     const query = parseWith(listVideosQuerySchema, request.query);
     return service.list(query);
   });
 
-  app.get('/recommended', async (request) => {
+  // Personal recommendations need an account and its preferences.
+  app.get('/recommended', { preHandler: [app.authenticate] }, async (request) => {
     const query = parseWith(recommendedQuerySchema, request.query);
     return { items: await service.recommended(request.userId, query.limit) };
   });

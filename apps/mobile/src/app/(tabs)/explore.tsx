@@ -14,12 +14,13 @@ import { Sheet } from '@/components/ui/Sheet';
 import { SwitchRow } from '@/components/ui/SwitchRow';
 import { Notice } from '@/components/ui/Notice';
 import { Button } from '@/components/ui/Button';
-import { CATEGORIES, CHANNELS, categoryLabel } from '@/data/demo/catalog';
+import { CATEGORIES, CHANNELS, VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
-import { useRecommendations } from '@/features/recommendations/useRecommendations';
-import { isApiConfigured } from '@/services/apiClient';
+import { useVideoSearch } from '@/features/content/useVideoSearch';
+import { categorySearchTerm } from '@/data/content/categoryQueries';
+import { recommend } from '@mind/core';
 
 const KINDS = [
   { id: 'all', label: 'Todos' },
@@ -54,8 +55,8 @@ export default function ExploreScreen() {
   const setPreferences = useProfileStore((state) => state.setPreferences);
   const coins = useEconomyStore((state) => state.economy.coins);
   const savedVideos = useLibraryStore((state) => state.savedVideos);
+  const progress = useLibraryStore((state) => state.progress);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
-  const recommendations = useRecommendations(20);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
@@ -64,23 +65,59 @@ export default function ExploreScreen() {
   const [panel, setPanel] = useState(false);
   const [keyword, setKeyword] = useState('');
 
-  const filtered = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
-    return recommendations.filter(({ video }) => {
-      if (category !== 'all' && !video.categoryIds.includes(category)) return false;
-      if (kind !== 'all' && video.kind !== kind) return false;
-      if (duration === 'short' && video.durationSeconds > 600) return false;
-      if (duration === 'medium' && (video.durationSeconds < 600 || video.durationSeconds > 1800)) return false;
-      if (duration === 'long' && video.durationSeconds < 1800) return false;
-      if (term) {
-        const haystack = `${video.title} ${video.channelName} ${video.categoryIds.map(categoryLabel).join(' ')}`.toLocaleLowerCase();
-        if (!haystack.includes(term)) return false;
-      }
-      return true;
-    });
-  }, [recommendations, category, kind, duration, query]);
+  const activeCategory = category !== 'all' ? category : (preferences.favoriteCategoryIds[0] ?? 'philosophy');
+  const effectiveQuery = query.trim() || categorySearchTerm(activeCategory);
 
-  const feature = filtered[0]?.video;
+  const search = useVideoSearch({
+    q: effectiveQuery,
+    duration: duration === 'short' ? 'short' : duration === 'medium' ? 'medium' : duration === 'long' ? 'long' : 'any',
+    limit: 12,
+  });
+
+  const demoCategoryItems = useMemo(
+    () =>
+      VIDEOS.filter((video) => {
+        if (activeCategory !== 'all' && !video.categoryIds.includes(activeCategory)) return false;
+        if (duration === 'short' && video.durationSeconds > 600) return false;
+        if (duration === 'medium' && (video.durationSeconds < 600 || video.durationSeconds > 1800)) return false;
+        if (duration === 'long' && video.durationSeconds < 1800) return false;
+        return true;
+      }),
+    [activeCategory, duration],
+  );
+
+  const curated = useMemo(() => {
+    const source = search.usingDemo ? demoCategoryItems : search.items;
+    const ranked = recommend(
+      source,
+      {
+        favoriteCategoryIds: preferences.favoriteCategoryIds,
+        hiddenCategoryIds: preferences.hiddenCategoryIds,
+        hiddenChannelIds: preferences.hiddenChannelIds,
+        trustedChannelIds: preferences.trustedChannelIds,
+        blockedKeywords: preferences.blockedKeywords,
+        hideShorts: preferences.hideShorts,
+        hideKids: preferences.hideKids,
+        prioritizeEducational: preferences.prioritizeEducational,
+        reduceEntertainment: preferences.reduceEntertainment,
+        mix: preferences.mix,
+      },
+      {
+        watchedVideoIds: Object.keys(progress),
+        likedVideoIds: savedVideos.filter((entry) => entry.list === 'favorites').map((entry) => entry.videoId),
+        savedVideoIds: savedVideos.map((entry) => entry.videoId),
+      },
+      16,
+    );
+    return ranked.map((item) => item.video);
+  }, [search.usingDemo, search.items, demoCategoryItems, preferences, progress, savedVideos]);
+
+  const filtered = useMemo(
+    () => curated.filter((video) => kind === 'all' || video.kind === kind),
+    [curated, kind],
+  );
+
+  const feature = filtered[0];
   const rest = filtered.slice(1);
 
   const addKeyword = () => {
@@ -134,7 +171,7 @@ export default function ExploreScreen() {
         <View>
           <SectionHeader title="Descobertas" subtitle={`${filtered.length} ${filtered.length === 1 ? 'conteúdo' : 'conteúdos'} com seus filtros`} />
           <View style={{ marginTop: 6 }}>
-            {rest.map(({ video }, index) => (
+            {rest.map((video, index) => (
               <VideoRow
                 key={video.id}
                 video={video}
@@ -155,11 +192,21 @@ export default function ExploreScreen() {
           ) : null}
         </View>
 
-        {!isApiConfigured ? (
+        {search.setupRequired ? (
           <Notice
-            title="Catálogo de demonstração"
-            body="Nenhuma integração de vídeo está configurada neste build. A busca real usa a YouTube Data API oficial pelo backend (YOUTUBE_API_KEY). Nada é baixado ou raspado."
+            title="YouTube não conectado"
+            body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
           />
+        ) : null}
+
+        {search.error ? (
+          <Notice title="A busca real falhou" body={`${search.error} Exibindo catálogo de demonstração.`} />
+        ) : null}
+
+        {search.usingDemo ? (
+          <Text variant="caption" color={colors.textMuted}>
+            Mostrando catálogo de demonstração, claramente identificado. Nenhum resultado é inventado como se fosse do YouTube.
+          </Text>
         ) : null}
 
         <View style={{ paddingBottom: 20 }}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ECONOMY_CONFIG, creditReward, spendCoins, type RewardEvent } from '@mind/core';
+import { DEFAULT_ECONOMY_CONFIG, creditGrant, creditReward, spendCoins, type RewardActivity, type RewardEvent } from '@mind/core';
 import { buildEconomyState, dayKeyOf, rewardLedgerKeys } from '../../src/modules/economy/economy.rules.js';
 
 const event: RewardEvent = {
@@ -11,13 +11,49 @@ const event: RewardEvent = {
 const freshUsage = { xp: 0, coins: 0, watchRewards: 0 };
 
 describe('economy glue over @mind/core', () => {
-  it('builds a state the core engine accepts', () => {
-    const state = buildEconomyState({ xp: 10, coins: 5 }, freshUsage, dayKeyOf(new Date(event.occurredAt)));
-    const result = creditReward(state, event);
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.granted.xp).toBeGreaterThan(0);
-      expect(result.granted.coins).toBeGreaterThan(0);
+  it('builds a state the core engine accepts for independent MIND activities', () => {
+    for (const activity of ['note', 'mindmap', 'quiz', 'apply', 'project'] as const) {
+      const state = buildEconomyState({ xp: 10, coins: 5 }, freshUsage, dayKeyOf(new Date(event.occurredAt)));
+      const result = creditReward(state, { ...event, activity, contentId: `${activity}-1` });
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.granted.xp).toBeGreaterThan(0);
+        expect(result.granted.coins).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('blocks all watch_* activities with youtube_policy_restricted and 0 XP/coins', () => {
+    const watchActivities: RewardActivity[] = [
+      'watch_educational',
+      'watch_documentary',
+      'watch_philosophy',
+      'watch_entertainment',
+    ];
+    for (const activity of watchActivities) {
+      const state = buildEconomyState({ xp: 10, coins: 5 }, freshUsage, '2026-12-16');
+      const result = creditReward(state, {
+        id: `watch-${activity}`,
+        activity,
+        contentId: 'video-1',
+        occurredAt: event.occurredAt,
+        evidence: { completionRatio: 1, foregroundSeconds: 600, backgroundOnly: false },
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toBe('youtube_policy_restricted');
+        expect(result.state.xp).toBe(10);
+        expect(result.state.coins).toBe(5);
+      }
+    }
+  });
+
+  it('supports independent mission grants via creditGrant', () => {
+    const state = buildEconomyState({ xp: 0, coins: 0 }, freshUsage, '2026-12-16');
+    const grant = creditGrant(state, { key: 'mission:personal-1', xp: 30, coins: 15, occurredAt: event.occurredAt });
+    expect(grant.ok).toBe(true);
+    if (grant.ok) {
+      expect(grant.granted).toEqual({ xp: 30, coins: 15 });
     }
   });
 

@@ -33,6 +33,7 @@ import {
   explainPrompt,
   mindMapPrompt,
   quizPrompt,
+  summaryMetadataPrompt,
   summaryPrompt,
 } from './ai.prompts.js';
 import type { AiRepository } from './ai.repository.js';
@@ -80,15 +81,17 @@ export function createAiService(deps: AiServiceDeps) {
     return deps.provider;
   }
 
-  async function ensureVideo(videoId: string): Promise<void> {
-    if (!(await deps.repository.findVideo(videoId))) throw notFound('Vídeo');
+  async function ensureVideo(videoId: string) {
+    const video = await deps.repository.findVideo(videoId);
+    if (!video) throw notFound('Vídeo');
+    return video;
   }
 
   async function resolveTranscript(
     userId: string,
     videoId: string,
     inline?: InlineTranscript,
-  ): Promise<Transcript> {
+  ): Promise<Transcript | null> {
     if (inline) {
       const transcript: Transcript = {
         videoId,
@@ -106,14 +109,22 @@ export function createAiService(deps: AiServiceDeps) {
       const transcript = toCoreTranscript(stored);
       if (transcriptIsUsable(transcript)) return transcript;
     }
-    throw unprocessable(
-      'transcript_unavailable',
-      'Transcrição indisponível para este vídeo. Envie um SRT/VTT em POST /v1/transcripts ou inclua a transcrição na requisição.',
-      {
-        setupHint:
-          'O download oficial de legendas do YouTube exige OAuth do dono do vídeo; o MIND não baixa legendas de terceiros.',
-      },
-    );
+    return null;
+  }
+
+  /** Tasks that must quote the video refuse to run without a transcript. */
+  function requireTranscript(transcript: Transcript | null): Transcript {
+    if (!transcript) {
+      throw unprocessable(
+        'transcript_unavailable',
+        'Transcrição indisponível para este vídeo. Envie um SRT/VTT em POST /v1/transcripts ou inclua a transcrição na requisição.',
+        {
+          setupHint:
+            'O download oficial de legendas do YouTube exige OAuth do dono do vídeo; o MIND não baixa legendas de terceiros.',
+        },
+      );
+    }
+    return transcript;
   }
 
   async function complete(
@@ -168,15 +179,31 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function summary(userId: string, input: SummaryBody) {
-    await ensureVideo(input.videoId);
+    const video = await ensureVideo(input.videoId);
     const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
     const completion = await complete(userId, 'summary', {
       system: SYSTEM_ANALYST,
-      prompt: summaryPrompt(input.mode, transcript),
+      prompt: transcript
+        ? summaryPrompt(input.mode, transcript)
+        : summaryMetadataPrompt(input.mode, {
+            title: video.title,
+            channelName: video.channelName,
+            description: video.description,
+            durationSeconds: video.durationSeconds,
+          }),
       json: true,
       maxOutputTokens: 3000,
     });
-    const content = parseModelJson<SummaryContent>(completion.text, parseSummaryContent);
+    let content = parseModelJson<SummaryContent>(completion.text, parseSummaryContent);
+    if (!transcript) {
+      // Deterministic honesty: no timestamps can be grounded, and the overview
+      // states the limitation even if the model forgot.
+      content = {
+        ...content,
+        timestamps: [],
+        overview: `Análise limitada ao título e à descrição. ${content.overview}`,
+      };
+    }
     const saved = input.save
       ? await deps.repository.saveSummary({
           userId,
@@ -185,8 +212,8 @@ export function createAiService(deps: AiServiceDeps) {
           content,
           provider: completion.provider,
           model: completion.model,
-          basedOnTranscript: true,
-          transcriptSource: transcript.source,
+          basedOnTranscript: Boolean(transcript),
+          transcriptSource: transcript?.source ?? 'unavailable',
         })
       : null;
     return {
@@ -196,15 +223,16 @@ export function createAiService(deps: AiServiceDeps) {
       content,
       provider: completion.provider,
       model: completion.model,
-      basedOnTranscript: true,
-      transcriptSource: transcript.source,
+      basedOnTranscript: Boolean(transcript),
+      transcriptSource: transcript?.source ?? 'unavailable',
+      grounding: transcript ? 'transcript' : 'metadata_only',
       createdAt: (saved?.createdAt ?? now()).toISOString(),
     };
   }
 
   async function explain(userId: string, input: ExplainBody) {
     await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
     const completion = await complete(userId, 'explain', {
       system: SYSTEM_TUTOR,
       prompt: explainPrompt(input.concept, input.style, transcript),
@@ -222,7 +250,7 @@ export function createAiService(deps: AiServiceDeps) {
 
   async function chat(userId: string, input: ChatBody) {
     await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
 
     let conversation: ConversationView | null = input.conversationId
       ? requireOwned(await deps.repository.findConversation(userId, input.conversationId), userId, 'Conversa')
@@ -277,7 +305,7 @@ export function createAiService(deps: AiServiceDeps) {
 
   async function mindMap(userId: string, input: MindMapBody) {
     await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
     const completion = await complete(userId, 'mindmap', {
       system: SYSTEM_ANALYST,
       prompt: mindMapPrompt(transcript),
@@ -312,7 +340,7 @@ export function createAiService(deps: AiServiceDeps) {
 
   async function quiz(userId: string, input: QuizBody) {
     await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
     const completion = await complete(userId, 'quiz', {
       system: SYSTEM_ANALYST,
       prompt: quizPrompt(transcript),
@@ -330,7 +358,7 @@ export function createAiService(deps: AiServiceDeps) {
 
   async function applyToday(userId: string, input: ApplyTodayBody) {
     await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
     const completion = await complete(userId, 'apply_today', {
       system: SYSTEM_ANALYST,
       prompt: applyTodayPrompt(transcript),
@@ -345,7 +373,7 @@ export function createAiService(deps: AiServiceDeps) {
     for (const videoId of input.videoIds) {
       await ensureVideo(videoId);
       const provided = input.transcripts?.find((item) => item.videoId === videoId);
-      transcripts.push(await resolveTranscript(userId, videoId, provided));
+      transcripts.push(requireTranscript(await resolveTranscript(userId, videoId, provided)));
     }
     const completion = await complete(userId, 'compare', {
       system: SYSTEM_ANALYST,

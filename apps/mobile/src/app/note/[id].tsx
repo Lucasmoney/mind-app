@@ -9,7 +9,7 @@ import { IconButton } from '@/components/ui/IconButton';
 import { Field } from '@/components/ui/Field';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { VideoRow } from '@/components/content/VideoCards';
-import { VIDEO_BY_ID } from '@/data/demo/catalog';
+import { useVideoResolver } from '@/features/content/useVideo';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
 
@@ -21,6 +21,7 @@ export default function NoteScreen() {
   const deleteNote = useLibraryStore((state) => state.deleteNote);
   const showToast = useUiStore((state) => state.showToast);
   const note = notes.find((item) => item.id === id);
+  const resolve = useVideoResolver();
 
   const [title, setTitle] = useState(note?.title ?? '');
   const [body, setBody] = useState(note?.body ?? '');
@@ -35,7 +36,7 @@ export default function NoteScreen() {
     );
   }
 
-  const linked = note.videoId ? VIDEO_BY_ID[note.videoId] : undefined;
+  const linked = note.videoId ? resolve(note.videoId) : undefined;
   const words = body.trim() ? body.trim().split(/\s+/).length : 0;
 
   return (
