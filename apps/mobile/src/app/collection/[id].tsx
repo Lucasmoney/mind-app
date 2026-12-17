@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Pressable, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react-native';
+import { ArrowLeft, Lightbulb, Plus, Trash2 } from 'lucide-react-native';
 import { colors } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
@@ -10,17 +10,21 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { VideoRow } from '@/components/content/VideoCards';
 import { Sheet } from '@/components/ui/Sheet';
 import { Field } from '@/components/ui/Field';
-import { VIDEOS, VIDEO_BY_ID } from '@/data/demo/catalog';
+import { Segmented } from '@/components/ui/Segmented';
+import { VIDEOS, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
 
 export default function CollectionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const collections = useLibraryStore((state) => state.collections);
+  const concepts = useLibraryStore((state) => state.concepts);
   const addVideo = useLibraryStore((state) => state.addVideoToCollection);
+  const addConcept = useLibraryStore((state) => state.addConceptToCollection);
   const deleteCollection = useLibraryStore((state) => state.deleteCollection);
   const collection = collections.find((item) => item.id === id);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [mode, setMode] = useState('video');
   const [query, setQuery] = useState('');
 
   if (!collection) {
@@ -32,8 +36,12 @@ export default function CollectionScreen() {
     );
   }
 
-  const filtered = VIDEOS.filter((video) =>
-    `${video.title} ${video.channelName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  const term = query.trim().toLocaleLowerCase();
+  const filteredVideos = VIDEOS.filter((video) =>
+    `${video.title} ${video.channelName}`.toLocaleLowerCase().includes(term),
+  );
+  const filteredConcepts = concepts.filter((concept) =>
+    `${concept.name} ${concept.explanation}`.toLocaleLowerCase().includes(term),
   );
 
   return (
@@ -45,7 +53,7 @@ export default function CollectionScreen() {
           <Text variant="small" numberOfLines={1}>{collection.name}</Text>
         </View>
         <IconButton
-          accessibilityLabel="Adicionar vídeo"
+          accessibilityLabel="Adicionar à coleção"
           icon={<Plus size={19} color={colors.textSecondary} />}
           onPress={() => setPickerOpen(true)}
         />
@@ -77,7 +85,7 @@ export default function CollectionScreen() {
         {collection.videoIds.length === 0 ? (
           <EmptyState
             title="Coleção vazia"
-            description="Adicione vídeos para começar. Uma coleção é uma intenção, não uma pasta morta."
+            description="Adicione vídeos e conceitos para começar. Uma coleção é uma intenção, não uma pasta morta."
           />
         ) : (
           collection.videoIds.map((videoId) => {
@@ -94,26 +102,86 @@ export default function CollectionScreen() {
         )}
       </View>
 
-      <Sheet visible={pickerOpen} onClose={() => setPickerOpen(false)} title="Adicionar vídeo">
-        <View style={{ gap: 12 }}>
-          <Field value={query} onChangeText={setQuery} placeholder="Buscar no catálogo" />
-          {filtered.map((video) => {
-            const already = collection.videoIds.includes(video.id);
+      {collection.conceptIds.length > 0 ? (
+        <View style={{ marginTop: 18 }}>
+          <Text variant="micro" color={colors.textMuted}>CONCEITOS</Text>
+          {collection.conceptIds.map((conceptId) => {
+            const concept = concepts.find((item) => item.id === conceptId);
+            if (!concept) return null;
             return (
-              <View key={video.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: colors.line, paddingVertical: 8 }}>
+              <Pressable
+                key={conceptId}
+                onPress={() => router.push({ pathname: '/concept/[id]', params: { id: concept.id } })}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.line }}
+              >
+                <Lightbulb size={16} color={colors.textSecondary} strokeWidth={1.5} />
                 <View style={{ flex: 1 }}>
-                  <Text variant="small" numberOfLines={1}>{video.title}</Text>
-                  <Text variant="caption" color={colors.textMuted}>{video.channelName}</Text>
+                  <Text variant="small">{concept.name}</Text>
+                  <Text variant="caption" color={colors.textMuted}>
+                    {concept.categoryId ? categoryLabel(concept.categoryId) : 'Sem categoria'}
+                  </Text>
                 </View>
-                <IconButton
-                  accessibilityLabel={already ? 'Já adicionado' : `Adicionar ${video.title}`}
-                  icon={<Plus size={16} color={already ? colors.textMuted : colors.text} />}
-                  onPress={() => !already && addVideo(collection.id, video.id)}
-                  disabled={already}
-                />
-              </View>
+              </Pressable>
             );
           })}
+        </View>
+      ) : null}
+
+      <Sheet visible={pickerOpen} onClose={() => setPickerOpen(false)} title="Adicionar à coleção">
+        <View style={{ gap: 12 }}>
+          <Segmented
+            options={[
+              { id: 'video', label: 'Vídeos' },
+              { id: 'concept', label: 'Conceitos' },
+            ]}
+            value={mode}
+            onChange={setMode}
+          />
+          <Field
+            value={query}
+            onChangeText={setQuery}
+            placeholder={mode === 'video' ? 'Buscar vídeo' : 'Buscar conceito'}
+          />
+          {mode === 'video'
+            ? filteredVideos.map((video) => {
+                const already = collection.videoIds.includes(video.id);
+                return (
+                  <View key={video.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: colors.line, paddingVertical: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text variant="small" numberOfLines={1}>{video.title}</Text>
+                      <Text variant="caption" color={colors.textMuted}>{video.channelName}</Text>
+                    </View>
+                    <IconButton
+                      accessibilityLabel={already ? 'Já adicionado' : `Adicionar ${video.title}`}
+                      icon={<Plus size={16} color={already ? colors.textMuted : colors.text} />}
+                      onPress={() => !already && addVideo(collection.id, video.id)}
+                      disabled={already}
+                    />
+                  </View>
+                );
+              })
+            : filteredConcepts.map((concept) => {
+                const already = collection.conceptIds.includes(concept.id);
+                return (
+                  <View key={concept.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: colors.line, paddingVertical: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text variant="small" numberOfLines={1}>{concept.name}</Text>
+                      <Text variant="caption" color={colors.textMuted} numberOfLines={1}>{concept.explanation}</Text>
+                    </View>
+                    <IconButton
+                      accessibilityLabel={already ? 'Já adicionado' : `Adicionar ${concept.name}`}
+                      icon={<Plus size={16} color={already ? colors.textMuted : colors.text} />}
+                      onPress={() => !already && addConcept(collection.id, concept.id)}
+                      disabled={already}
+                    />
+                  </View>
+                );
+              })}
+          {mode === 'concept' && concepts.length === 0 ? (
+            <Text variant="caption" color={colors.textMuted}>
+              Nenhum conceito ainda. Crie um na aba Biblioteca → Conceitos.
+            </Text>
+          ) : null}
         </View>
       </Sheet>
     </Screen>

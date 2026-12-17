@@ -88,6 +88,7 @@ Atualizado em 16/12/2026. Legenda: **✅** completo e verificado · **🟡** par
 - Geração de APK/IPA (sem credenciais Expo/Apple/Google; instruções em `README.md`).
 - RLS do Supabase (sem projeto/CLI).
 - Sincronização automática app↔servidor.
+- `expo-doctor`: 19/20 verificações. A única pendência é `react` 19.3.1 em vez de 19.3.0 (patch esperado pelo SDK 58). Preferimos uma única cópia de React a uma duplicata nativa; revalidar em dispositivo.
 
 ## 7. Credenciais necessárias para ativar o restante
 

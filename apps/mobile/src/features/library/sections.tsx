@@ -18,8 +18,10 @@ import { Text } from '@/components/ui/Text';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Sheet } from '@/components/ui/Sheet';
+import { Field } from '@/components/ui/Field';
+import { Chip } from '@/components/ui/Chip';
 import { VideoRow } from '@/components/content/VideoCards';
-import { VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
+import { CATEGORIES, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
 import { shortDate } from '@/lib/format';
 
@@ -328,33 +330,80 @@ export function ConceptsSection() {
   const router = useRouter();
   const concepts = useLibraryStore((state) => state.concepts);
   const connections = useLibraryStore((state) => state.connections);
+  const addConcept = useLibraryStore((state) => state.addConcept);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [explanation, setExplanation] = useState('');
+  const [category, setCategory] = useState('philosophy');
 
-  if (concepts.length === 0) {
-    return (
-      <EmptyState
-        icon={<Lightbulb size={22} color={colors.textMuted} strokeWidth={1.4} />}
-        title="Seu segundo cérebro está vazio"
-        description="Salve conceitos no Mind AI ou crie um agora. Depois conecte ideias entre si."
-      />
-    );
-  }
+  const create = () => {
+    if (!name.trim()) return;
+    const concept = addConcept({ name, explanation, categoryId: category });
+    setName('');
+    setExplanation('');
+    setOpen(false);
+    router.push({ pathname: '/concept/[id]', params: { id: concept.id } });
+  };
 
   return (
-    <View>
-      {concepts.map((concept) => {
-        const count = connections.filter(
-          (connection) => connection.fromConceptId === concept.id || connection.toConceptId === concept.id,
-        ).length;
-        return (
-          <RowShell
-            key={concept.id}
-            icon={<Lightbulb size={16} color={colors.textSecondary} strokeWidth={1.5} />}
-            title={concept.name}
-            subtitle={`${concept.categoryId ? categoryLabel(concept.categoryId) : 'Sem categoria'} · ${count} conexões`}
-            onPress={() => router.push({ pathname: '/concept/[id]', params: { id: concept.id } })}
+    <View style={{ gap: 14 }}>
+      <Button
+        label="Novo conceito"
+        size="sm"
+        variant="secondary"
+        icon={<Plus size={13} color={colors.text} />}
+        onPress={() => setOpen(true)}
+      />
+      {concepts.length === 0 ? (
+        <EmptyState
+          icon={<Lightbulb size={22} color={colors.textMuted} strokeWidth={1.4} />}
+          title="Seu segundo cérebro está vazio"
+          description="Crie um conceito agora ou salve um pelo Mind AI. Depois conecte ideias entre si."
+        />
+      ) : (
+        <View>
+          {concepts.map((concept) => {
+            const count = connections.filter(
+              (connection) => connection.fromConceptId === concept.id || connection.toConceptId === concept.id,
+            ).length;
+            return (
+              <RowShell
+                key={concept.id}
+                icon={<Lightbulb size={16} color={colors.textSecondary} strokeWidth={1.5} />}
+                title={concept.name}
+                subtitle={`${concept.categoryId ? categoryLabel(concept.categoryId) : 'Sem categoria'} · ${count} conexões`}
+                onPress={() => router.push({ pathname: '/concept/[id]', params: { id: concept.id } })}
+              />
+            );
+          })}
+        </View>
+      )}
+
+      <Sheet visible={open} onClose={() => setOpen(false)} title="Novo conceito">
+        <View style={{ gap: 14 }}>
+          <Field value={name} onChangeText={setName} placeholder="Nome do conceito" maxLength={80} />
+          <Field
+            value={explanation}
+            onChangeText={setExplanation}
+            placeholder="Explique com suas palavras"
+            multiline
           />
-        );
-      })}
+          <View style={{ gap: 8 }}>
+            <Text variant="micro" color={colors.textMuted}>CATEGORIA</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {CATEGORIES.slice(0, 14).map((item) => (
+                <Chip
+                  key={item.id}
+                  label={item.label}
+                  selected={category === item.id}
+                  onPress={() => setCategory(item.id)}
+                />
+              ))}
+            </View>
+          </View>
+          <Button label="Criar conceito" onPress={create} disabled={!name.trim()} />
+        </View>
+      </Sheet>
     </View>
   );
 }
