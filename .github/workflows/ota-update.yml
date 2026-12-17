@@ -1,0 +1,57 @@
+name: Publish OTA update
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/core/**'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+concurrency:
+  group: ota-update
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Check the OTA configuration
+        env:
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+        run: |
+          if [ -z "$EAS_PROJECT_ID" ]; then
+            echo "Missing repository variable EAS_PROJECT_ID (Expo project id). See docs/UPDATES.md."
+            exit 1
+          fi
+
+      - name: Publish update to the production channel
+        working-directory: apps/mobile
+        env:
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+        run: >
+          eas update
+          --channel production
+          --message "${{ github.event.head_commit.message || 'Manual OTA update' }}"
+          --non-interactive
+
+      - name: Summary
+        run: echo "Update published. Users receive it on the next app launch (expo-updates, ON_LOAD)." >> $GITHUB_STEP_SUMMARY

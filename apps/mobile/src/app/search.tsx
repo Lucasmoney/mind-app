@@ -21,6 +21,7 @@ import { useLibraryStore } from '@/state/library';
 import { useContentStore } from '@/state/content';
 import { isApiConfigured } from '@/services/apiClient';
 import { searchChannels } from '@/services/contentApi';
+import { publicChannelsMatching } from '@/services/youtubePublic';
 import { useVideoSearch } from '@/features/content/useVideoSearch';
 
 const TYPES = [
@@ -81,21 +82,21 @@ export default function SearchScreen() {
       return;
     }
     const timer = setTimeout(() => {
+      const demoMatches = CHANNELS.filter((channel) =>
+        `${channel.name} ${channel.handle ?? ''}`.toLocaleLowerCase().includes(term.toLocaleLowerCase()),
+      );
+      const localMatches = [...publicChannelsMatching(term), ...demoMatches];
       if (!isApiConfigured) {
-        setChannels(
-          CHANNELS.filter((channel) =>
-            `${channel.name} ${channel.handle ?? ''}`.toLocaleLowerCase().includes(term.toLocaleLowerCase()),
-          ),
-        );
+        setChannels(localMatches);
         return;
       }
       setChannelsLoading(true);
       searchChannels(term)
         .then((response) => {
           response.items.forEach(cacheChannel);
-          setChannels(response.items);
+          setChannels(response.items.length > 0 ? response.items : localMatches);
         })
-        .catch(() => setChannels([]))
+        .catch(() => setChannels(localMatches))
         .finally(() => setChannelsLoading(false));
     }, 450);
     return () => clearTimeout(timer);
@@ -163,7 +164,7 @@ export default function SearchScreen() {
         ))}
       </View>
 
-      {search.setupRequired ? (
+      {search.setupRequired && search.source !== 'youtube_public' && search.source !== 'youtube' ? (
         <View style={{ marginTop: 16 }}>
           <Notice
             title="YouTube não conectado"
@@ -172,9 +173,18 @@ export default function SearchScreen() {
         </View>
       ) : null}
 
+      {hasQuery && search.source === 'youtube_public' ? (
+        <Text variant="caption" color={colors.textMuted} style={{ marginTop: 12 }}>
+          Vídeos reais do YouTube dos canais acompanhados (feeds públicos). Para buscar em todo o YouTube, configure YOUTUBE_API_KEY no servidor.
+        </Text>
+      ) : null}
+
       {search.error ? (
         <View style={{ marginTop: 12 }}>
-          <Notice title="A busca real falhou" body={`${search.error} Mostrando o catálogo de demonstração.`} />
+          <Notice
+            title="A busca real falhou"
+            body={`${search.error}${search.usingDemo ? ' Mostrando o catálogo de demonstração.' : ''}`}
+          />
         </View>
       ) : null}
 
@@ -221,8 +231,8 @@ export default function SearchScreen() {
           </View>
           <Text variant="caption" color={colors.textMuted}>
             {isApiConfigured
-              ? 'A busca usa a YouTube Data API oficial através do backend MIND. Resultados demo aparecem apenas se a chave não estiver configurada.'
-              : 'Sem backend configurado, o MIND mostra apenas o catálogo de demonstração. Nada é baixado ou raspado.'}
+              ? 'A busca usa a YouTube Data API oficial através do backend MIND. Sem chave no servidor, o app mostra vídeos reais dos canais acompanhados via feeds públicos do YouTube.'
+              : 'Sem backend configurado, o app mostra vídeos reais do YouTube dos canais acompanhados via feeds públicos. Nada é baixado ou raspado; a reprodução é o player oficial.'}
           </Text>
         </View>
       ) : (
@@ -231,7 +241,16 @@ export default function SearchScreen() {
 
           {showVideos && videos.length > 0 ? (
             <View>
-              <SectionHeader title="Vídeos" subtitle={`${videos.length}${search.hasMore ? '+' : ''} resultados${search.usingDemo ? ' de demonstração' : ' do YouTube'}`} />
+              <SectionHeader
+                title="Vídeos"
+                subtitle={`${videos.length}${search.hasMore ? '+' : ''} resultados${
+                  search.usingDemo
+                    ? ' de demonstração'
+                    : search.source === 'youtube_public'
+                      ? ' do YouTube (canais acompanhados)'
+                      : ' do YouTube'
+                }`}
+              />
               <View style={{ marginTop: 6 }}>
                 {videos.map((video) => (
                   <VideoRow

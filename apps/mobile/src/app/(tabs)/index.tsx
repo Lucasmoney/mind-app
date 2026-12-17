@@ -160,9 +160,18 @@ export default function HomeScreen() {
         />
         <Text variant="caption" color={colors.textMuted} style={{ marginTop: 4 }}>
           Poucas escolhas, nenhum feed infinito
-          {discoveries.source === 'youtube' ? ' · resultados oficiais do YouTube' : ' · conteúdo de demonstração'}
+          {discoveries.source === 'youtube'
+            ? ' · resultados oficiais do YouTube'
+            : discoveries.source === 'youtube_public'
+              ? ' · vídeos reais do YouTube (canais acompanhados)'
+              : ' · conteúdo de demonstração'}
         </Text>
-        {discoveries.setupRequired ? (
+        {discoveries.source === 'youtube_public' && discoveries.setupRequired ? (
+          <Text variant="caption" color={colors.textMuted} style={{ marginTop: 4 }}>
+            Feeds públicos dos canais acompanhados. Busca completa no YouTube: configure {discoveries.setupRequired.envVar} no servidor.
+          </Text>
+        ) : null}
+        {discoveries.setupRequired && discoveries.source !== 'youtube_public' && discoveries.source !== 'youtube' ? (
           <View style={{ marginTop: 10 }}>
             <Notice
               title="YouTube não conectado"
@@ -172,7 +181,10 @@ export default function HomeScreen() {
         ) : null}
         {discoveries.error ? (
           <View style={{ marginTop: 10 }}>
-            <Notice title="Não foi possível buscar agora" body={`${discoveries.error} Exibindo demonstração.`} />
+            <Notice
+              title="Não foi possível buscar agora"
+              body={`${discoveries.error}${discoveries.source === 'demo' ? ' Exibindo demonstração.' : ''}`}
+            />
           </View>
         ) : null}
         {discoveries.loading && filtered.length === 0 ? <Loader label="Buscando conteúdos…" /> : null}

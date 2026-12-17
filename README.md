@@ -7,6 +7,7 @@ Aplicativo mobile que une vídeos com intenção, aprendizagem ativa com IA e um
 ## O que é real neste repositório
 
 - App funcional com 5 abas, player, busca, biblioteca, Mind AI, música local, missões, loja, perfil, progresso e configurações.
+- Vídeos reais do YouTube no app mesmo sem chave: feeds RSS oficiais + oEmbed de 25 canais acompanhados, reproduzidos no embed oficial. Com `YOUTUBE_API_KEY` no servidor, a busca completa usa a YouTube Data API v3.
 - Domínio compartilhado (`@mind/core`) com economia, missões, recomendações, árvore de conhecimento, mapas mentais, quiz e validação de IA.
 - API completa com autenticação, PostgreSQL, 38 tabelas, economia server-authoritative e testes.
 - Catálogo de demonstração claramente marcado, clipe e faixas próprias geradas por script.
@@ -78,7 +79,7 @@ npm run test -w @mind/api
 npm run typecheck
 ```
 
-Resultado verificado nesta entrega: **147 testes passando** com banco (62 core + 16 app + 69 API). Sem banco, 119 passam e 28 são pulados.
+Resultado verificado nesta entrega: **205 testes passando** com banco (61 core + 20 app + 124 API). Sem banco, 169 passam e 36 são pulados.
 
 ## Builds Android e iOS
 
@@ -106,14 +107,14 @@ npx eas-cli@latest build --platform ios --profile preview
 
 ### APK já gerado
 
-`deliverables/MIND-0.1.0-universal.apk` — 109,1 MB, Android 7+, todas as ABIs (arm64, armv7, x86, x86_64), assinado com a chave de debug do Android. Serve para instalar e testar no celular; **não é um artefato de loja**. Para instalar:
+`deliverables/MIND-0.2.0-arm64.apk` — 40 MB, Android 7+ (minSdk 24), ABI arm64-v8a (celulares Android 64 bits), assinado com a chave de debug do Android. Traz os vídeos reais do YouTube via feeds públicos mesmo sem chave. Serve para instalar e testar no celular; **não é um artefato de loja**. O APK 0.1.0 universal anterior continua em `deliverables/` para aparelhos 32 bits ou emuladores x86. Este APK foi gerado antes da configuração de OTA: para receber atualizações automáticas, gere um novo depois de configurar o EAS ([docs/UPDATES.md](docs/UPDATES.md)). Para instalar:
 
 ```powershell
-adb install deliverables\MIND-0.1.0-universal.apk
+adb install deliverables\MIND-0.2.0-arm64.apk
 # ou envie o arquivo para o celular e abra com "Instalar de fontes desconhecidas"
 ```
 
-Em Windows, caminhos longos podem quebrar o build C++ nativo (MAX_PATH). Se isso acontecer, copie o projeto para um caminho curto (ex.: `C:\a`) e rode o Gradle de lá.
+Em Windows, caminhos longos podem quebrar o build C++ nativo (MAX_PATH). O build 0.2.0 usou `-DCMAKE_OBJECT_PATH_MAX=240` no `defaultConfig.externalNativeBuild.cmake` do app e `buildStagingDirectory` curto (`C:/b`) também nos módulos nativos (worklets, reanimated, screens, expo-modules-core, expo-sqlite, gesture-handler). Alternativa: copiar o projeto para um caminho curto (ex.: `C:\a`) e rodar o Gradle de lá.
 
 ## Estrutura
 
@@ -139,6 +140,7 @@ MIND/
 | [docs/PHASE2_AUDIT.md](docs/PHASE2_AUDIT.md) | Diagnóstico da Fase 2 sobre o projeto existente |
 | [docs/SECURITY_PRIVACY.md](docs/SECURITY_PRIVACY.md) | Modelo de segurança, ameaças e limites |
 | [docs/STATUS.md](docs/STATUS.md) | O que está completo, parcial ou bloqueado |
+| [docs/UPDATES.md](docs/UPDATES.md) | OTA, GitHub Actions e distribuição de novas versões |
 
 ## Licença
 

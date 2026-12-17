@@ -3,6 +3,7 @@ import type { Channel, Video } from '@mind/core';
 import { VIDEO_BY_ID } from '@/data/demo/catalog';
 import { isApiConfigured } from '@/services/apiClient';
 import { fetchChannel, fetchVideo } from '@/services/contentApi';
+import { resolvePublicVideo } from '@/services/youtubePublic';
 import { useContentStore } from '@/state/content';
 
 /**
@@ -18,21 +19,31 @@ export function useVideo(id?: string): { video?: Video; loading: boolean; error?
   const fetched = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!id || cached || demo || !isApiConfigured || fetched.current.has(id)) return;
+    if (!id || cached || demo || fetched.current.has(id)) return;
     fetched.current.add(id);
     let alive = true;
     setLoading(true);
-    fetchVideo(id)
-      .then((video) => {
-        if (!alive) return;
-        cacheVideo([video]);
-        setLoading(false);
-      })
-      .catch((caught) => {
-        if (!alive) return;
-        setError(caught instanceof Error ? caught.message : 'Vídeo indisponível.');
-        setLoading(false);
-      });
+    void (async () => {
+      if (isApiConfigured) {
+        try {
+          const video = await fetchVideo(id);
+          if (!alive) return;
+          cacheVideo([video]);
+          setLoading(false);
+          return;
+        } catch {
+          // Fall back to the keyless public YouTube resolver below.
+        }
+      }
+      const publicVideo = await resolvePublicVideo(id);
+      if (!alive) return;
+      if (publicVideo) {
+        cacheVideo([publicVideo]);
+      } else {
+        setError('Vídeo indisponível.');
+      }
+      setLoading(false);
+    })();
     return () => {
       alive = false;
     };

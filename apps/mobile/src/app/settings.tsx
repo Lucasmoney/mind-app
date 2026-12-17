@@ -26,6 +26,7 @@ import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useMusicStore } from '@/state/music';
 import { useSessionStore } from '@/state/session';
+import { UpdatesSection } from '@/features/updates/UpdatesSection';
 import { useUiStore } from '@/state/ui';
 import { clearLocalData } from '@/data/local/storage';
 import { API_URL, clearSessionTokens, isApiConfigured } from '@/services/apiClient';
@@ -372,6 +373,10 @@ export default function SettingsScreen() {
             extrativo continua disponível e sempre aparece rotulado.
           </Text>
         </View>
+      </Section>
+
+      <Section title="ATUALIZAÇÕES">
+        <UpdatesSection />
       </Section>
 
       <Section title="SOBRE">

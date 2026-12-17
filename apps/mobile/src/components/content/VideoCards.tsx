@@ -25,11 +25,13 @@ export function VideoPoster({ video, progress, saved, onPress, onToggleSave, hei
         style={({ pressed }) => [styles.poster, { opacity: pressed ? 0.85 : 1 }]}
       >
         <Thumbnail video={video} height={height} />
-        <View style={styles.duration}>
-          <Text style={{ fontFamily: fonts.medium, fontSize: 10, color: colors.text }}>
-            {formatDuration(video.durationSeconds)}
-          </Text>
-        </View>
+        {video.durationSeconds > 0 ? (
+          <View style={styles.duration}>
+            <Text style={{ fontFamily: fonts.medium, fontSize: 10, color: colors.text }}>
+              {formatDuration(video.durationSeconds)}
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.play}>
           <Play size={16} color={colors.text} strokeWidth={1.5} fill={colors.text} />
         </View>
@@ -94,11 +96,13 @@ export function VideoRow({ video, index, progress, saved, onPress, onToggleSave 
       ) : null}
       <View style={styles.thumb}>
         <Thumbnail video={video} height={64} quiet />
-        <View style={styles.durationSmall}>
-          <Text style={{ fontFamily: fonts.medium, fontSize: 9, color: colors.text }}>
-            {formatDuration(video.durationSeconds)}
-          </Text>
-        </View>
+        {video.durationSeconds > 0 ? (
+          <View style={styles.durationSmall}>
+            <Text style={{ fontFamily: fonts.medium, fontSize: 9, color: colors.text }}>
+              {formatDuration(video.durationSeconds)}
+            </Text>
+          </View>
+        ) : null}
         {progress !== undefined && progress > 0 ? (
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${Math.min(1, progress) * 100}%` }]} />

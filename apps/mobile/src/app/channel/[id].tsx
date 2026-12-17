@@ -17,6 +17,7 @@ import { useProfileStore } from '@/state/profile';
 import { useChannel } from '@/features/content/useVideo';
 import { useVideoSearch } from '@/features/content/useVideoSearch';
 import { formatCompact } from '@/lib/format';
+import { findPublicChannel } from '@/services/youtubePublic';
 
 export default function ChannelScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -25,7 +26,7 @@ export default function ChannelScreen() {
   const toggleTrusted = useProfileStore((state) => state.toggleTrustedChannel);
   const toggleHidden = useProfileStore((state) => state.toggleHiddenChannel);
   const { channel: remoteChannel, loading, error } = useChannel(id);
-  const channel = remoteChannel ?? CHANNELS.find((item) => item.id === id);
+  const channel = remoteChannel ?? findPublicChannel(id) ?? CHANNELS.find((item) => item.id === id);
   const search = useVideoSearch({ channelId: id, limit: 12 });
 
   if (!channel && loading) {
@@ -83,13 +84,18 @@ export default function ChannelScreen() {
         />
       </View>
 
-      {search.setupRequired ? (
+      {search.setupRequired && search.source !== 'youtube_public' && search.source !== 'youtube' ? (
         <View style={{ marginTop: 14 }}>
           <Notice
             title="YouTube não conectado"
             body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
           />
         </View>
+      ) : null}
+      {search.source === 'youtube_public' ? (
+        <Text variant="caption" color={colors.textMuted} style={{ marginTop: 12 }}>
+          Vídeos reais do YouTube via feed público deste canal.
+        </Text>
       ) : null}
 
       <View style={{ marginTop: 18 }}>

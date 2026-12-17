@@ -34,6 +34,10 @@ Passo a passo para ligar as integrações externas. **Nenhuma chave real está n
 
 **Quota:** a cota padrão da YouTube Data API v3 é limitada e `search.list` tem um bucket próprio (por padrão, 100 chamadas/dia; os demais endpoints somam 10.000 unidades/dia). O backend já faz cache em memória e o app faz debounce; não faça uma chamada por tecla.
 
+### Modo sem chave (padrão do app 0.2.0)
+
+Sem `YOUTUBE_API_KEY`, o app ainda mostra vídeos reais do YouTube: ele lê os feeds RSS públicos oficiais (`https://www.youtube.com/feeds/videos.xml?channel_id=...`) de 25 canais acompanhados e usa o oEmbed oficial para resolver um vídeo salvo. A reprodução é sempre o embed oficial. Não há scraping de páginas, download nem API não oficial. Limites: a busca por texto filtra os vídeos recentes desses canais (15 por canal), não o YouTube inteiro; a duração não vem no feed e fica oculta. Com a chave, a busca completa da YouTube Data API v3 tem prioridade.
+
 ## 3. OAuth 2.0 (conta Google / canais inscritos)
 
 1. **Google Cloud → APIs & Services → OAuth consent screen**.
@@ -118,7 +122,7 @@ Em celular físico use o IP da máquina (não `localhost`). Rode `npm run api` e
 | Teste | Como | Esperado |
 |---|---|---|
 | API viva | `Invoke-RestMethod http://localhost:3000/health` | `status ok` e banco respondendo |
-| YouTube sem chave | busca no app | Aviso "YouTube não conectado" + catálogo demo rotulado |
+| YouTube sem chave | abrir Home, Explorar ou buscar um tema | Vídeos reais do YouTube dos canais acompanhados (feeds públicos), com o player oficial; catálogo demo só aparece como último recurso, rotulado |
 | YouTube com chave | buscar "Nietzsche" | Vídeos reais, títulos, canais e miniaturas oficiais |
 | Categoria | escolher Ciência | Busca real por termo de ciência |
 | Paginação | "Carregar mais" | Próxima página oficial, sem centenas de vídeos de uma vez |
@@ -160,6 +164,7 @@ Em celular físico use o IP da máquina (não `localhost`). Rode `npm run api` e
 - **YouTube Music**: não há API pública de reprodução. O MIND abre links oficiais e guarda referências; não toca o catálogo do YouTube Music.
 - **Anúncios e branding do player**: o embed oficial é usado como está, sem overlays ou remoção.
 - **Quota**: se esgotar, a busca para; o restante do app continua.
+- **Busca sem chave**: o app consulta os feeds públicos dos 25 canais acompanhados (últimos 15 vídeos de cada um). Isso não é a busca global do YouTube; para buscar qualquer termo no YouTube inteiro, configure `YOUTUBE_API_KEY` no servidor.
 
 ## 10. Problemas comuns
 

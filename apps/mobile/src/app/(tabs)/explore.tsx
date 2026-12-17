@@ -192,15 +192,24 @@ export default function ExploreScreen() {
           ) : null}
         </View>
 
-        {search.setupRequired ? (
+        {search.setupRequired && search.source !== 'youtube_public' && search.source !== 'youtube' ? (
           <Notice
             title="YouTube não conectado"
             body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
           />
         ) : null}
 
+        {search.source === 'youtube_public' ? (
+          <Text variant="caption" color={colors.textMuted}>
+            Vídeos reais do YouTube dos canais acompanhados (feeds públicos). A busca completa no YouTube precisa de YOUTUBE_API_KEY no servidor.
+          </Text>
+        ) : null}
+
         {search.error ? (
-          <Notice title="A busca real falhou" body={`${search.error} Exibindo catálogo de demonstração.`} />
+          <Notice
+            title="A busca real falhou"
+            body={`${search.error}${search.usingDemo ? ' Exibindo catálogo de demonstração.' : ''}`}
+          />
         ) : null}
 
         {search.usingDemo ? (
@@ -209,11 +218,13 @@ export default function ExploreScreen() {
           </Text>
         ) : null}
 
-        <View style={{ paddingBottom: 20 }}>
-          <Text variant="caption" color={colors.textMuted}>
-            Canais de demonstração: {CHANNELS.map((channel) => channel.name).join(' · ')}
-          </Text>
-        </View>
+        {search.usingDemo ? (
+          <View style={{ paddingBottom: 20 }}>
+            <Text variant="caption" color={colors.textMuted}>
+              Canais de demonstração: {CHANNELS.map((channel) => channel.name).join(' · ')}
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       <Sheet visible={panel} onClose={() => setPanel(false)} title="Preferências de conteúdo">

@@ -4,6 +4,7 @@ import { VIDEOS } from '@/data/demo/catalog';
 import { categorySearchTerm } from '@/data/content/categoryQueries';
 import { isApiConfigured } from '@/services/apiClient';
 import { fetchRecommended, searchVideos, type SetupRequired } from '@/services/contentApi';
+import { searchPublicYoutube } from '@/services/youtubePublic';
 import { useContentStore } from '@/state/content';
 import { useProfileStore } from '@/state/profile';
 import { useSessionStore } from '@/state/session';
@@ -11,15 +12,16 @@ import { useSessionStore } from '@/state/session';
 export interface HomeDiscoveries {
   items: Video[];
   loading: boolean;
-  source: 'youtube' | 'demo' | 'offline';
+  source: 'youtube' | 'youtube_public' | 'demo' | 'offline';
   setupRequired: SetupRequired | null;
   error?: string;
 }
 
 /**
  * One bounded discovery request for the Home screen.
- * Signed in: the server's recommender. Guest: one category search.
- * Without a key/API: the demo catalog, explicitly reported as such.
+ * 1. Signed in + server key: the server's recommender with official YouTube data.
+ * 2. Otherwise: real YouTube videos from curated channels' public feeds.
+ * 3. Last resort: the demo catalog, explicitly reported as such.
  */
 export function useHomeDiscoveries(limit = 6): HomeDiscoveries {
   const preferences = useProfileStore((state) => state.preferences);
@@ -55,41 +57,69 @@ export function useHomeDiscoveries(limit = 6): HomeDiscoveries {
 
   useEffect(() => {
     let alive = true;
-    if (!isApiConfigured) {
-      setItems(demoFallback);
-      setSource('offline');
-      return;
-    }
-    setLoading(true);
-    setError(undefined);
-    const request = sessionUser
-      ? fetchRecommended(limit).then((items) => ({
-          items,
-          source: 'youtube' as const,
-          setup: null as SetupRequired | null,
-        }))
-      : searchVideos({
-          q: categorySearchTerm(preferences.favoriteCategoryIds[0] ?? 'philosophy'),
-          limit,
-        }).then((response) => ({
-          items: response.items,
-          source: response.source,
-          setup: response.setupRequired,
-        }));
+    let apiError: string | undefined;
 
-    request
-      .then(({ items: videos, source: apiSource, setup }) => {
-        if (!alive) return;
-        cacheVideos(videos);
-        setSetupRequired(setup);
-        if (videos.length > 0) {
-          setItems(videos);
-          setSource(apiSource === 'youtube' ? 'youtube' : 'demo');
-        } else {
-          setItems(demoFallback);
-          setSource('demo');
+    const run = async () => {
+      setLoading(true);
+      setError(undefined);
+      setSetupRequired(null);
+
+      if (isApiConfigured) {
+        try {
+          if (sessionUser) {
+            const videos = await fetchRecommended(limit);
+            if (!alive) return;
+            const realVideos = videos.filter((video) => !video.isDemo);
+            if (realVideos.length > 0) {
+              cacheVideos(realVideos);
+              setItems(realVideos);
+              setSource('youtube');
+              return;
+            }
+          } else {
+            const response = await searchVideos({
+              q: categorySearchTerm(preferences.favoriteCategoryIds[0] ?? 'philosophy'),
+              limit,
+            });
+            if (!alive) return;
+            setSetupRequired(response.setupRequired);
+            if (response.source === 'youtube' && response.items.length > 0) {
+              cacheVideos(response.items);
+              setItems(response.items);
+              setSource('youtube');
+              return;
+            }
+          }
+        } catch (caught) {
+          apiError = caught instanceof Error ? caught.message : 'Falha ao carregar descobertas.';
         }
-      })
+      }
+
+      // Keyless real YouTube content from curated channels' public feeds.
+      try {
+        const publicItems = await searchPublicYoutube({
+          categoryId: preferences.favoriteCategoryIds[0],
+          limit,
+        });
+        if (!alive) return;
+        if (publicItems.length > 0) {
+          cacheVideos(publicItems);
+          setItems(publicItems);
+          setSource('youtube_public');
+          if (apiError) setError(apiError);
+          return;
+        }
+      } catch {
+        // Falls through to the demo fallback below.
+      }
+
+      if (!alive) return;
+      if (apiError) setError(apiError);
+      setItems(demoFallback);
+      setSource('demo');
+    };
+
+    run()
       .catch((caught) => {
         if (!alive) return;
         setError(caught instanceof Error ? caught.message : 'Falha ao carregar descobertas.');

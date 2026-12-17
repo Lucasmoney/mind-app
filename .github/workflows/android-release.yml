@@ -1,0 +1,52 @@
+name: Android APK release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install
+        run: npm ci
+
+      - name: Generate the native Android project
+        working-directory: apps/mobile
+        env:
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Build release APK
+        working-directory: apps/mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Keep the APK with a clear name
+        run: cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "MIND-${{ github.ref_name }}.apk"
+
+      - name: Attach it to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MIND-${{ github.ref_name }}.apk
+          body: |
+            APK do MIND ${{ github.ref_name }}.
+
+            Instale no Android. Este APK é assinado com a chave de debug do template:
+            serve para testes diretos, não para publicar na loja.
