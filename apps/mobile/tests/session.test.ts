@@ -16,6 +16,16 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 vi.mock('expo-constants', () => ({ default: { expoConfig: { extra: {} } } }));
+vi.mock('expo-sqlite/kv-store', () => {
+  const memory = new Map<string, string>();
+  return {
+    default: {
+      getItemSync: (key: string) => memory.get(key) ?? null,
+      setItemSync: (key: string, value: string) => { memory.set(key, value); },
+      removeItemSync: (key: string) => memory.delete(key),
+    },
+  };
+});
 
 import { useSessionStore } from '@/state/session';
 import { getAccessToken, getRefreshToken } from '@/services/apiClient';

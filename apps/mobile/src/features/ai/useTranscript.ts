@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import {
@@ -8,7 +8,7 @@ import {
   type TranscriptSegment,
 } from '@mind/core';
 import { transcriptFor } from '@/data/demo/catalog';
-import { ApiError, apiRequest, getAccessToken, isApiConfigured } from '@/services/apiClient';
+import { ApiError, apiRequest, getAccessToken, getIsApiConfigured } from '@/services/apiClient';
 import { pushTranscriptUpload } from '@/services/syncBridge';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
@@ -98,6 +98,35 @@ export function useTranscript(videoId: string) {
 
   const transcript: Transcript | null = stored ?? transcriptFor(videoId);
 
+  // Auto-fetch saved transcript from backend when server + session are active and none is stored locally yet.
+  useEffect(() => {
+    if (!videoId || stored || !getIsApiConfigured()) return;
+    let active = true;
+    void (async () => {
+      const token = await getAccessToken();
+      if (!token || !active) return;
+      try {
+        const remote = await apiRequest<{
+          segments?: TranscriptSegment[];
+          language?: string | null;
+          source?: Transcript['source'];
+        }>(`/v1/transcripts/${encodeURIComponent(videoId)}`, { auth: true });
+        if (!active || !Array.isArray(remote.segments) || remote.segments.length === 0) return;
+        saveTranscript({
+          videoId,
+          source: remote.source ?? 'user_provided',
+          language: remote.language ?? 'pt-BR',
+          segments: remote.segments,
+        });
+      } catch {
+        // No saved remote transcript yet (404) or offline: keep local state quietly.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [saveTranscript, stored, videoId]);
+
   const importFile = useCallback(async () => {
     setImporting(true);
     setOfficialNotice(null);
@@ -173,9 +202,9 @@ export function useTranscript(videoId: string) {
   const fetchOfficialCaptions = useCallback(
     async (youtubeId?: string): Promise<boolean> => {
       if (!videoId) return false;
-      if (!isApiConfigured) {
+      if (!getIsApiConfigured()) {
         const message =
-          'Servidor do MIND não configurado neste build. Para vídeos de terceiros ou offline, cole a transcrição ou importe um arquivo SRT/VTT.';
+          'Servidor do MIND não conectado. Configure a URL em Configurações → Servidor MIND ou cole/importe a transcrição.';
         setOfficialNotice({ kind: 'info', message });
         showToast(message);
         return false;

@@ -42,6 +42,7 @@ import { VideoRow } from '@/components/content/VideoCards';
 import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useVideo } from '@/features/content/useVideo';
 import { useTranscript } from '@/features/ai/useTranscript';
+import { formatChapterTimestamp, parseDescriptionChapters } from '@/features/ai/metadataFallback';
 import { useContentStore } from '@/state/content';
 import { useLibraryStore } from '@/state/library';
 import { useVideosStore } from '@/state/videos';
@@ -556,6 +557,8 @@ export default function PlayerScreen() {
   const addNote = useLibraryStore((state) => state.addNote);
 
   const [descriptionOpen, setDescriptionOpen] = useState(false);
+  const [transcriptExpanded, setTranscriptExpanded] = useState(true);
+  const chapters = useMemo(() => (video ? parseDescriptionChapters(video.description) : []), [video]);
 
   const parsedStartAt = startAtParam ? Number(startAtParam) : NaN;
   const startAt =
@@ -775,11 +778,78 @@ export default function PlayerScreen() {
               label="Transcrição"
               subtitle={
                 hasTranscript && transcript
-                  ? `${transcript.segments.length} trechos prontos · buscar ou editar`
-                  : 'Colar texto, importar SRT/VTT, capítulos ou OAuth'
+                  ? `${transcript.segments.length} trechos prontos · buscar, copiar ou editar`
+                  : chapters.length > 0
+                    ? `${chapters.length} capítulos oficiais detectados · colar ou importar SRT/VTT`
+                    : 'Colar texto, importar SRT/VTT ou buscar legenda OAuth'
               }
               onPress={() => openMindAi('transcript')}
             />
+          </View>
+
+          <View style={{ marginTop: 14, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12, gap: 8 }}>
+            <Pressable
+              onPress={() => setTranscriptExpanded((v) => !v)}
+              accessibilityRole="button"
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+            >
+              <Text variant="micro" color={colors.textMuted}>
+                {hasTranscript && transcript
+                  ? `TRANSCRIÇÃO DO VÍDEO (${transcript.segments.length} TRECHOS)`
+                  : chapters.length > 0
+                    ? `CAPÍTULOS DO VÍDEO (${chapters.length})`
+                    : 'TRANSCRIÇÃO DO VÍDEO'}
+              </Text>
+              <Text variant="caption" color={colors.textSecondary}>
+                {transcriptExpanded ? 'Ocultar' : 'Mostrar'}
+              </Text>
+            </Pressable>
+
+            {transcriptExpanded ? (
+              hasTranscript && transcript ? (
+                <View style={{ gap: 6 }}>
+                  {transcript.segments.slice(0, 4).map((seg, idx) => (
+                    <View key={`${seg.startSeconds}-${idx}`} style={{ flexDirection: 'row', gap: 8 }}>
+                      <Text variant="caption" color={colors.textMuted} style={{ fontVariant: ['tabular-nums'] }}>
+                        [{formatChapterTimestamp(seg.startSeconds)}]
+                      </Text>
+                      <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }} numberOfLines={2}>
+                        {seg.text}
+                      </Text>
+                    </View>
+                  ))}
+                  <Pressable onPress={() => openMindAi('transcript')} style={{ marginTop: 4 }} accessibilityRole="button">
+                    <Text variant="caption" color={colors.text}>
+                      Abrir transcrição completa ({transcript.segments.length} trechos) →
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : chapters.length > 0 ? (
+                <View style={{ gap: 6 }}>
+                  {chapters.slice(0, 4).map((ch) => (
+                    <View key={`${ch.seconds}-${ch.title}`} style={{ flexDirection: 'row', gap: 8 }}>
+                      <Text variant="caption" color={colors.textMuted} style={{ fontVariant: ['tabular-nums'] }}>
+                        [{formatChapterTimestamp(ch.seconds)}]
+                      </Text>
+                      <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }} numberOfLines={1}>
+                        {ch.title}
+                      </Text>
+                    </View>
+                  ))}
+                  <Pressable onPress={() => openMindAi('transcript')} style={{ marginTop: 4 }} accessibilityRole="button">
+                    <Text variant="caption" color={colors.text}>
+                      Adicionar transcrição falada (colar / SRT / OAuth) →
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={{ gap: 6 }}>
+                  <Text variant="caption" color={colors.textMuted}>
+                    Nenhuma transcrição salva ainda. Toque em Transcrição para colar texto, importar SRT/VTT ou buscar legenda oficial (OAuth). Os 4 botões acima já analisam título e descrição imediatamente.
+                  </Text>
+                </View>
+              )
+            ) : null}
           </View>
 
           <View style={styles.shortcutRow}>

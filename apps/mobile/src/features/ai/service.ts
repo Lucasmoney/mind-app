@@ -25,7 +25,7 @@ import {
   type SummaryMode,
   type Transcript,
 } from '@mind/core';
-import { ApiError, apiRequest, getAccessToken, isApiConfigured } from '@/services/apiClient';
+import { ApiError, apiRequest, getAccessToken, getIsApiConfigured } from '@/services/apiClient';
 import {
   METADATA_LIMITATION_WARNING,
   TRANSCRIPT_SOURCE_BADGE,
@@ -142,7 +142,7 @@ function apiFailure(error: unknown): AiFailure {
 }
 
 async function canUseApi(): Promise<boolean> {
-  if (!isApiConfigured) return false;
+  if (!getIsApiConfigured()) return false;
   const token = await getAccessToken();
   return Boolean(token);
 }
@@ -182,8 +182,8 @@ function extractBasis(raw: { sourceBasis?: string; grounding?: string }, hasTran
 export async function fetchAiProvidersStatus(): Promise<
   { ok: true; value: AiProvidersStatus } | { ok: false; reason: 'not_configured' | 'unauthenticated' | 'error'; message: string }
 > {
-  if (!isApiConfigured) {
-    return { ok: false, reason: 'not_configured', message: 'Servidor não configurado neste build.' };
+  if (!getIsApiConfigured()) {
+    return { ok: false, reason: 'not_configured', message: 'Servidor não configurado. Defina a URL em Servidor MIND acima.' };
   }
   const token = await getAccessToken();
   if (!token) {

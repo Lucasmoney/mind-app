@@ -1,18 +1,96 @@
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
+import Storage from 'expo-sqlite/kv-store';
 
 /**
  * The only network entry point of the app.
  *
  * API keys for AI or YouTube never live here. The mobile app talks to our own
  * backend, which holds the secrets and enforces the economy.
+ *
+ * The server URL can be configured at build time (`EXPO_PUBLIC_API_URL`) or at
+ * runtime in Settings (persisted in SQLite), so a prebuilt APK can connect to
+ * any MIND backend without recompiling.
  */
 
 const extra = (Constants.expoConfig?.extra ?? {}) as { apiUrl?: string };
+const ENV_API_URL = (process.env.EXPO_PUBLIC_API_URL ?? extra.apiUrl ?? '').trim().replace(/\/+$/, '');
+const CUSTOM_URL_KEY = 'mind.customApiUrl';
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? extra.apiUrl ?? '').replace(/\/$/, '');
+function readStoredApiUrl(): string {
+  try {
+    const raw = Storage.getItemSync(CUSTOM_URL_KEY);
+    return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
 
-export const isApiConfigured = API_URL.length > 0;
+export function getApiUrl(): string {
+  return readStoredApiUrl() || ENV_API_URL;
+}
+
+export function getIsApiConfigured(): boolean {
+  return getApiUrl().length > 0;
+}
+
+export let API_URL = getApiUrl();
+export let isApiConfigured = API_URL.length > 0;
+
+export function setCustomApiUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  const normalized = trimmed && !/^https?:\/\//i.test(trimmed) ? `http://${trimmed}` : trimmed;
+  try {
+    if (normalized) Storage.setItemSync(CUSTOM_URL_KEY, normalized);
+    else Storage.removeItemSync(CUSTOM_URL_KEY);
+  } catch {
+    // Ignore storage failures in test environments.
+  }
+  API_URL = getApiUrl();
+  isApiConfigured = API_URL.length > 0;
+  return API_URL;
+}
+
+export interface HealthIntegrations {
+  youtubeSearch: boolean;
+  googleOAuth: boolean;
+  aiProvider: string | null;
+}
+
+export async function testApiConnection(
+  candidateUrl?: string,
+): Promise<{ ok: boolean; url: string; message: string; integrations?: HealthIntegrations }> {
+  const raw = (candidateUrl ?? getApiUrl()).trim().replace(/\/+$/, '');
+  const url = raw && !/^https?:\/\//i.test(raw) ? `http://${raw}` : raw;
+  if (!url) {
+    return { ok: false, url: '', message: 'Informe o endereço do servidor (ex.: http://192.168.0.10:3000).' };
+  }
+  try {
+    const response = await fetch(`${url}/health`, { headers: { Accept: 'application/json' } });
+    if (!response.ok) {
+      return { ok: false, url, message: `Servidor respondeu HTTP ${response.status}.` };
+    }
+    const data = (await response.json().catch(() => ({}))) as {
+      status?: string;
+      integrations?: HealthIntegrations;
+    };
+    if (data.status !== 'ok') {
+      return { ok: false, url, message: 'Servidor respondeu, mas o banco de dados não está pronto.' };
+    }
+    return {
+      ok: true,
+      url,
+      message: 'Servidor MIND conectado.',
+      integrations: data.integrations,
+    };
+  } catch {
+    return {
+      ok: false,
+      url,
+      message: 'Não foi possível alcançar o servidor. Confira o IP, porta e se celular e PC estão no mesmo Wi-Fi.',
+    };
+  }
+}
 
 const TOKEN_KEY = 'mind.accessToken';
 const REFRESH_KEY = 'mind.refreshToken';
@@ -65,8 +143,10 @@ async function refreshAccessToken(): Promise<boolean> {
   refreshInFlight = (async () => {
     const refreshToken = await getRefreshToken();
     if (!refreshToken) return false;
+    const baseUrl = getApiUrl();
+    if (!baseUrl) return false;
     try {
-      const response = await fetch(`${API_URL}/v1/auth/refresh`, {
+      const response = await fetch(`${baseUrl}/v1/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ refreshToken }),
@@ -98,17 +178,18 @@ interface ApiInit extends RequestInit {
 }
 
 export async function apiRequest<T>(path: string, init: ApiInit = {}): Promise<T> {
-  if (!isApiConfigured) {
+  const baseUrl = getApiUrl();
+  if (!baseUrl) {
     throw new ApiError(
       0,
       'API do MIND não configurada.',
       'api_not_configured',
-      'Defina EXPO_PUBLIC_API_URL apontando para o backend (services/api).',
+      'Configure o endereço do servidor em Configurações → Servidor MIND (ex.: http://192.168.x.x:3000).',
     );
   }
   const { auth = true, retried = false, headers, ...rest } = init;
   const token = auth ? await getAccessToken() : null;
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     ...rest,
     headers: {
       Accept: 'application/json',

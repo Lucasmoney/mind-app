@@ -100,7 +100,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     void reply.status(404).send({ error: { code: 'not_found', message: 'Rota não encontrada.' } });
   });
 
-  await app.register(healthRoutes, { prisma });
+  await app.register(healthRoutes, { prisma, config });
   await app.register(authRoutes, { prefix: '/v1/auth', prisma, config });
   await app.register(meRoutes, { prefix: '/v1/me', prisma, config });
   await app.register(videoRoutes, { prefix: '/v1/videos', prisma, config });

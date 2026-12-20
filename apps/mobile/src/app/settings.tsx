@@ -30,7 +30,14 @@ import { useSessionStore } from '@/state/session';
 import { UpdatesSection } from '@/features/updates/UpdatesSection';
 import { useUiStore } from '@/state/ui';
 import { clearLocalData } from '@/data/local/storage';
-import { API_URL, clearSessionTokens, isApiConfigured } from '@/services/apiClient';
+import {
+  getApiUrl,
+  getIsApiConfigured,
+  clearSessionTokens,
+  setCustomApiUrl,
+  testApiConnection,
+  type HealthIntegrations,
+} from '@/services/apiClient';
 import { cancelReminders, scheduleDailyReminder } from '@/services/reminders';
 import { fetchAiProvidersStatus, type AiProvidersStatus } from '@/features/ai/service';
 import { syncAll } from '@/services/syncService';
@@ -112,6 +119,38 @@ export default function SettingsScreen() {
   const [aiStatus, setAiStatus] = useState<AiProvidersStatus | null>(null);
   const [aiStatusNote, setAiStatusNote] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [serverInput, setServerInput] = useState(() => getApiUrl());
+  const [serverTesting, setServerTesting] = useState(false);
+  const [serverStatus, setServerStatus] = useState<{
+    ok: boolean;
+    message: string;
+    integrations?: HealthIntegrations;
+  } | null>(null);
+
+  const handleSaveServerUrl = async () => {
+    setServerTesting(true);
+    const cleaned = serverInput.trim();
+    if (!cleaned) {
+      setCustomApiUrl('');
+      setServerStatus({ ok: false, message: 'Servidor removido. App voltou para modo offline.' });
+      setServerTesting(false);
+      showToast('Servidor removido.');
+      return;
+    }
+    const res = await testApiConnection(cleaned);
+    if (res.ok) {
+      setCustomApiUrl(res.url);
+      setServerInput(res.url);
+      setServerStatus({ ok: true, message: res.message, integrations: res.integrations });
+      showToast('Servidor MIND conectado!');
+      void loadAiStatus();
+    } else {
+      setCustomApiUrl(res.url);
+      setServerStatus({ ok: false, message: res.message });
+      showToast(res.message, 'error');
+    }
+    setServerTesting(false);
+  };
 
   const loadAiStatus = useCallback(async () => {
     setAiLoading(true);
@@ -251,7 +290,7 @@ export default function SettingsScreen() {
         ) : (
           <LinkRow
             label="Entrar em conta online"
-            value={isApiConfigured ? 'disponível' : 'requer servidor'}
+            value={getIsApiConfigured() ? 'disponível' : 'requer servidor'}
             onPress={() => router.push('/auth')}
           />
         )}
@@ -260,9 +299,9 @@ export default function SettingsScreen() {
           <Text variant="caption" color={colors.textMuted}>
             {sessionUser
               ? `Sessão ativa para ${sessionUser.email}. O token fica no SecureStore do dispositivo.`
-              : isApiConfigured
-                ? `Backend configurado em ${API_URL}. Você pode entrar ou continuar localmente.`
-                : 'Este build não está conectado a um backend. Seu perfil, biblioteca e progresso ficam neste dispositivo, em SQLite.'}
+              : getIsApiConfigured()
+                ? `Backend configurado em ${getApiUrl()}. Você pode entrar ou continuar localmente.`
+                : 'Configure o endereço do servidor em Integrações e IA abaixo para ativar YouTube real e IA generativa.'}
           </Text>
           <Text variant="caption" color={colors.textMuted}>Nível {level.level} · {economy.economy.xp} XP · {economy.economy.coins} moedas</Text>
         </View>
@@ -393,6 +432,40 @@ export default function SettingsScreen() {
       </Section>
 
       <Section title="INTEGRAÇÕES E IA">
+        <View style={{ gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}>
+          <Text variant="small">Servidor MIND (YouTube + IA real)</Text>
+          <Text variant="caption" color={colors.textMuted}>
+            Cole o endereço do backend (ex.: http://192.168.0.10:3000) para ativar busca real do YouTube, OAuth e IA generativa sem recompilar o APK.
+          </Text>
+          <Field
+            value={serverInput}
+            onChangeText={setServerInput}
+            placeholder="http://192.168.0.10:3000"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Button
+            label={serverTesting ? 'Testando conexão…' : 'Testar e salvar servidor'}
+            size="sm"
+            variant="secondary"
+            disabled={serverTesting}
+            onPress={() => void handleSaveServerUrl()}
+          />
+          {serverStatus ? (
+            <View style={{ gap: 4 }}>
+              <Text variant="caption" color={serverStatus.ok ? colors.positive : colors.danger}>
+                {serverStatus.message}
+              </Text>
+              {serverStatus.integrations ? (
+                <Text variant="caption" color={colors.textMuted}>
+                  YouTube API: {serverStatus.integrations.youtubeSearch ? 'Ativa ✓' : 'Sem YOUTUBE_API_KEY'} · OAuth:{' '}
+                  {serverStatus.integrations.googleOAuth ? 'Ativo ✓' : 'Sem credencial'} · IA:{' '}
+                  {serverStatus.integrations.aiProvider ?? 'Sem chave'}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
         <LinkRow
           label="Conectar minha conta do YouTube"
           value="OAuth"
@@ -403,7 +476,7 @@ export default function SettingsScreen() {
           value="inscrições"
           onPress={() => router.push('/my-channels' as never)}
         />
-        {sessionStatus === 'signed_in' && isApiConfigured ? (
+        {sessionStatus === 'signed_in' && getIsApiConfigured() ? (
           <LinkRow
             label="Sincronizar biblioteca e progresso"
             value="agora"
@@ -423,12 +496,12 @@ export default function SettingsScreen() {
                     ? `IA ativa: ${aiStatus.activeProvider.id} (${aiStatus.activeProvider.model})`
                     : aiStatus && !aiStatus.configured
                       ? 'Nenhum provedor de IA ativo no servidor'
-                      : isApiConfigured
+                      : getIsApiConfigured()
                         ? 'Backend configurado'
                         : 'Modo offline / local'}
               </Text>
             </View>
-            {isApiConfigured && sessionStatus === 'signed_in' ? (
+            {getIsApiConfigured() && sessionStatus === 'signed_in' ? (
               <Pressable onPress={() => void loadAiStatus()} hitSlop={8} accessibilityLabel="Atualizar status de IA">
                 <RefreshCw size={14} color={colors.textMuted} strokeWidth={1.5} />
               </Pressable>
