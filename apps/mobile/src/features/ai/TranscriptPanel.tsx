@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import {
+  CheckCircle2,
   ClipboardPaste,
   Download,
   FileText,
   Search,
+  Settings,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -29,8 +32,15 @@ interface TranscriptPanelProps {
   description: string;
   importing: boolean;
   fetchingOfficial: boolean;
+  transcribing: boolean;
+  transcribeError: string | null;
+  transcribedWithGemini?: boolean;
+  isApiConfigured: boolean;
+  canAutoTranscribe: boolean;
   officialNotice: OfficialCaptionNotice | null;
   isDemo?: boolean;
+  onTranscribeWithGemini: () => Promise<unknown> | void;
+  onOpenSettings?: () => void;
   onImportFile: () => Promise<void> | void;
   onPasteText: (raw: string) => Promise<boolean> | boolean;
   onFetchOfficial: () => Promise<boolean> | void;
@@ -52,8 +62,15 @@ export function TranscriptPanel({
   description,
   importing,
   fetchingOfficial,
+  transcribing,
+  transcribeError,
+  transcribedWithGemini,
+  isApiConfigured,
+  canAutoTranscribe,
   officialNotice,
   isDemo,
+  onTranscribeWithGemini,
+  onOpenSettings,
   onImportFile,
   onPasteText,
   onFetchOfficial,
@@ -112,10 +129,78 @@ export function TranscriptPanel({
 
   return (
     <View style={{ gap: 18 }}>
-      <View style={{ gap: 8 }}>
+      <View style={{ gap: 10 }}>
         <Text variant="small" color={colors.textMuted}>
-          Adicione ou consulte a transcrição falada. Sem ela, o Mind AI continua funcionando com título, descrição e capítulos oficiais.
+          Transcreva o vídeo automaticamente com Gemini ou adicione a transcrição falada manualmente.
         </Text>
+
+        <Button
+          label={transcribing ? 'Transcrevendo vídeo...' : 'Transcrever vídeo automaticamente (Gemini)'}
+          variant="primary"
+          fullWidth
+          disabled={transcribing || (isApiConfigured && !canAutoTranscribe)}
+          icon={
+            transcribing ? (
+              <ActivityIndicator size="small" color={colors.black} />
+            ) : (
+              <Sparkles size={15} color={colors.black} strokeWidth={1.7} />
+            )
+          }
+          onPress={() => void onTranscribeWithGemini()}
+        />
+
+        {transcribing ? (
+          <View style={styles.statusRow}>
+            <ActivityIndicator size="small" color={colors.textSecondary} />
+            <Text variant="caption" color={colors.textSecondary}>
+              Transcrevendo vídeo com Gemini...
+            </Text>
+          </View>
+        ) : null}
+
+        {!isApiConfigured && !transcribeError ? (
+          <Notice
+            title="Servidor MIND não conectado"
+            body="Conecte o Servidor MIND em Configurações para liberar a transcrição automática com Gemini."
+            icon={<Settings size={14} color={colors.textMuted} strokeWidth={1.5} />}
+            action={
+              onOpenSettings ? (
+                <Button
+                  label="Conectar servidor MIND"
+                  size="sm"
+                  variant="secondary"
+                  onPress={onOpenSettings}
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
+
+        {isApiConfigured && !canAutoTranscribe && !hasTranscript && !transcribeError ? (
+          <Notice
+            title="Vídeo sem ID do YouTube"
+            body="A transcrição automática com Gemini funciona para vídeos do YouTube. Para este item, cole o texto ou importe um arquivo SRT/VTT."
+            icon={<FileText size={14} color={colors.textMuted} strokeWidth={1.5} />}
+          />
+        ) : null}
+
+        {transcribeError ? (
+          <Notice
+            tone="attention"
+            title="Transcrição automática indisponível"
+            body={transcribeError}
+            action={
+              !isApiConfigured && onOpenSettings ? (
+                <Button
+                  label="Conectar servidor MIND"
+                  size="sm"
+                  variant="secondary"
+                  onPress={onOpenSettings}
+                />
+              ) : undefined
+            }
+          />
+        ) : null}
 
         <View style={styles.actionsRow}>
           <Button
@@ -216,9 +301,19 @@ export function TranscriptPanel({
       {hasTranscript && transcript ? (
         <View style={{ gap: 12 }}>
           <View style={styles.sectionHeader}>
-            <Text variant="micro" color={colors.textMuted}>
-              TRANSCRIÇÃO SEGMENTADA
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Text variant="micro" color={colors.textMuted}>
+                TRANSCRIÇÃO SEGMENTADA
+              </Text>
+              {transcribedWithGemini ? (
+                <View style={styles.geminiBadge}>
+                  <CheckCircle2 size={11} color={colors.positive} strokeWidth={1.8} />
+                  <Text variant="caption" color={colors.textSecondary} style={{ fontSize: 11 }}>
+                    Transcrito com Gemini
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             <Text variant="caption" color={colors.textMuted}>
               {query.trim()
                 ? `${filteredSegments.length} de ${segments.length} trechos`
@@ -284,13 +379,13 @@ export function TranscriptPanel({
             </View>
           )}
         </View>
-      ) : (
+      ) : !transcribing ? (
         <Notice
           title="Nenhuma transcrição falada salva"
-          body="Use Colar transcrição, Importar SRT/VTT ou Buscar legenda oficial (OAuth para vídeos do seu próprio canal). Você já pode usar Resumo, Explicar melhor, Mapa mental e Aplicar hoje com base nos metadados oficiais."
+          body="Use Transcrever vídeo automaticamente (Gemini), Colar transcrição, Importar SRT/VTT ou Buscar legenda oficial (OAuth). Você já pode usar Resumo, Explicar melhor, Mapa mental e Aplicar hoje com base nos metadados oficiais."
           icon={<FileText size={15} color={colors.textMuted} strokeWidth={1.5} />}
         />
-      )}
+      ) : null}
 
       <Sheet visible={pasteOpen} onClose={() => setPasteOpen(false)} title="Colar transcrição">
         <View style={{ gap: 12, paddingBottom: 16 }}>
@@ -320,7 +415,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 4,
+    marginTop: 2,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  geminiBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   sectionBox: {
     gap: 10,

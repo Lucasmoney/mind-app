@@ -41,10 +41,11 @@ export async function postJson(
   fetchImpl: typeof fetch,
   url: string,
   init: RequestInit,
+  timeoutMs = 60_000,
 ): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(60_000) });
+    response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     throw new AiProviderError('Não foi possível contatar o provedor de IA.', 502, true);
   }

@@ -13,15 +13,36 @@ export function createTranscriptRepository(prisma: PrismaClient) {
     upsertVideoForAi(videoId: string, meta: VideoMeta) {
       return upsertVideoRecord(prisma, videoId, meta);
     },
-    upsert(userId: string, videoId: string, data: { segments: object; language?: string }) {
+    upsert(
+      userId: string,
+      videoId: string,
+      data: { segments: object; language?: string; source?: 'official' | 'user_provided' },
+    ) {
+      const source = data.source ?? 'user_provided';
       return prisma.transcript.upsert({
         where: { userId_videoId: { userId, videoId } },
-        create: { userId, videoId, source: 'user_provided', ...data },
-        update: { ...data, source: 'user_provided' },
+        create: {
+          userId,
+          videoId,
+          source,
+          segments: data.segments,
+          ...(data.language ? { language: data.language } : {}),
+        },
+        update: {
+          source,
+          segments: data.segments,
+          ...(data.language ? { language: data.language } : {}),
+        },
       });
     },
     find(userId: string, videoId: string) {
       return prisma.transcript.findUnique({ where: { userId_videoId: { userId, videoId } } });
+    },
+    findAnyTranscriptForVideo(videoId: string) {
+      return prisma.transcript.findFirst({
+        where: { videoId, source: { not: 'unavailable' } },
+        orderBy: { updatedAt: 'desc' },
+      });
     },
     remove(userId: string, videoId: string) {
       return prisma.transcript.deleteMany({ where: { userId, videoId } });

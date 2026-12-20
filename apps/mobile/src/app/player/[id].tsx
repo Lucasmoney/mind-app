@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEventListener } from 'expo';
 import { VideoView, useVideoPlayer, type SubtitleTrack } from 'expo-video';
@@ -17,6 +17,7 @@ import {
   Gauge,
   Heart,
   Lightbulb,
+  ListChecks,
   Maximize2,
   Network,
   NotebookPen,
@@ -24,6 +25,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Settings,
   Share2,
   Sparkles,
   Swords,
@@ -43,6 +45,7 @@ import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useVideo } from '@/features/content/useVideo';
 import { useTranscript } from '@/features/ai/useTranscript';
 import { formatChapterTimestamp, parseDescriptionChapters } from '@/features/ai/metadataFallback';
+import { getIsApiConfigured } from '@/services/apiClient';
 import { useContentStore } from '@/state/content';
 import { useLibraryStore } from '@/state/library';
 import { useVideosStore } from '@/state/videos';
@@ -544,7 +547,25 @@ export default function PlayerScreen() {
   const { id, startAt: startAtParam } = useLocalSearchParams<{ id: string; startAt?: string }>();
   const router = useRouter();
   const { video, loading: videoLoading, error: videoError } = useVideo(id);
-  const { hasTranscript, transcript } = useTranscript(id ?? '');
+  const {
+    hasTranscript,
+    transcript,
+    transcribing,
+    transcribeError,
+    transcribedWithGemini,
+    transcribeWithGemini,
+  } = useTranscript(video?.id ?? id ?? '', {
+    autoTranscribe: true,
+    video: video
+      ? {
+          title: video.title,
+          channelName: video.channelName,
+          description: video.description,
+          durationSeconds: video.durationSeconds,
+          youtubeId: video.youtubeId,
+        }
+      : undefined,
+  });
   const recentVideos = useVideosStore((state) => state.videos);
   const contentVideos = useContentStore((state) => state.videos);
 
@@ -625,6 +646,7 @@ export default function PlayerScreen() {
         channelName: video.channelName,
         description: video.description,
         durationSeconds: String(video.durationSeconds || 0),
+        ...(video.youtubeId ? { youtubeId: video.youtubeId } : {}),
       },
     });
   };
@@ -774,79 +796,143 @@ export default function PlayerScreen() {
             />
             <MindAiTile
               fullWidth
+              icon={<ListChecks size={16} color={colors.textSecondary} strokeWidth={1.5} />}
+              label="Quiz"
+              subtitle="Testar compreensão e fixar ideias principais"
+              onPress={() => openMindAi('quiz')}
+            />
+            <MindAiTile
+              fullWidth
               icon={<AlignLeft size={16} color={hasTranscript ? colors.positive : colors.textSecondary} strokeWidth={1.5} />}
               label="Transcrição"
               subtitle={
-                hasTranscript && transcript
-                  ? `${transcript.segments.length} trechos prontos · buscar, copiar ou editar`
-                  : chapters.length > 0
-                    ? `${chapters.length} capítulos oficiais detectados · colar ou importar SRT/VTT`
-                    : 'Colar texto, importar SRT/VTT ou buscar legenda OAuth'
+                transcribing
+                  ? 'Transcrevendo vídeo com Gemini…'
+                  : hasTranscript && transcript
+                    ? `${transcript.segments.length} trechos prontos · buscar, copiar ou editar`
+                    : getIsApiConfigured()
+                      ? 'Transcrever automaticamente com Gemini, colar ou importar SRT/VTT'
+                      : 'Conectar servidor MIND ou colar/importar SRT/VTT'
               }
               onPress={() => openMindAi('transcript')}
             />
           </View>
 
-          <View style={{ marginTop: 14, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12, gap: 8 }}>
+          <View style={{ marginTop: 14, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12, gap: 10 }}>
             <Pressable
               onPress={() => setTranscriptExpanded((v) => !v)}
               accessibilityRole="button"
-              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
             >
-              <Text variant="micro" color={colors.textMuted}>
-                {hasTranscript && transcript
-                  ? `TRANSCRIÇÃO DO VÍDEO (${transcript.segments.length} TRECHOS)`
-                  : chapters.length > 0
-                    ? `CAPÍTULOS DO VÍDEO (${chapters.length})`
-                    : 'TRANSCRIÇÃO DO VÍDEO'}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, flexWrap: 'wrap' }}>
+                <Text variant="micro" color={colors.textMuted}>
+                  {hasTranscript && transcript
+                    ? `TRANSCRIÇÃO DO VÍDEO (${transcript.segments.length} TRECHOS)`
+                    : chapters.length > 0
+                      ? `CAPÍTULOS DO VÍDEO (${chapters.length})`
+                      : 'TRANSCRIÇÃO DO VÍDEO'}
+                </Text>
+                {hasTranscript && transcribedWithGemini ? (
+                  <View style={styles.geminiBadge}>
+                    <Sparkles size={10} color={colors.positive} strokeWidth={1.7} />
+                    <Text variant="caption" color={colors.textSecondary} style={{ fontSize: 10, lineHeight: 14 }}>
+                      Transcrito com Gemini
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
               <Text variant="caption" color={colors.textSecondary}>
                 {transcriptExpanded ? 'Ocultar' : 'Mostrar'}
               </Text>
             </Pressable>
 
-            {transcriptExpanded ? (
+            {transcribing ? (
+              <View style={styles.transcribingRow}>
+                <ActivityIndicator size="small" color={colors.textSecondary} />
+                <Text variant="caption" color={colors.textSecondary}>
+                  Transcrevendo vídeo com Gemini...
+                </Text>
+              </View>
+            ) : null}
+
+            {transcriptExpanded && !transcribing ? (
               hasTranscript && transcript ? (
-                <View style={{ gap: 6 }}>
-                  {transcript.segments.slice(0, 4).map((seg, idx) => (
-                    <View key={`${seg.startSeconds}-${idx}`} style={{ flexDirection: 'row', gap: 8 }}>
-                      <Text variant="caption" color={colors.textMuted} style={{ fontVariant: ['tabular-nums'] }}>
-                        [{formatChapterTimestamp(seg.startSeconds)}]
-                      </Text>
-                      <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }} numberOfLines={2}>
-                        {seg.text}
-                      </Text>
-                    </View>
-                  ))}
-                  <Pressable onPress={() => openMindAi('transcript')} style={{ marginTop: 4 }} accessibilityRole="button">
+                <View style={{ gap: 8 }}>
+                  <ScrollView
+                    nestedScrollEnabled
+                    showsVerticalScrollIndicator
+                    style={styles.transcriptScroll}
+                    contentContainerStyle={{ gap: 8, paddingRight: 4 }}
+                  >
+                    {transcript.segments.map((seg, idx) => (
+                      <View key={`${seg.startSeconds}-${idx}`} style={{ flexDirection: 'row', gap: 8 }}>
+                        <Text variant="caption" color={colors.textMuted} style={styles.transcriptTimestamp}>
+                          [{formatChapterTimestamp(seg.startSeconds)}]
+                        </Text>
+                        <Text variant="caption" color={colors.textSecondary} style={{ flex: 1, lineHeight: 18 }}>
+                          {seg.text}
+                        </Text>
+                      </View>
+                    ))}
+                  </ScrollView>
+                  <Pressable onPress={() => openMindAi('transcript')} style={{ marginTop: 2 }} accessibilityRole="button">
                     <Text variant="caption" color={colors.text}>
-                      Abrir transcrição completa ({transcript.segments.length} trechos) →
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : chapters.length > 0 ? (
-                <View style={{ gap: 6 }}>
-                  {chapters.slice(0, 4).map((ch) => (
-                    <View key={`${ch.seconds}-${ch.title}`} style={{ flexDirection: 'row', gap: 8 }}>
-                      <Text variant="caption" color={colors.textMuted} style={{ fontVariant: ['tabular-nums'] }}>
-                        [{formatChapterTimestamp(ch.seconds)}]
-                      </Text>
-                      <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }} numberOfLines={1}>
-                        {ch.title}
-                      </Text>
-                    </View>
-                  ))}
-                  <Pressable onPress={() => openMindAi('transcript')} style={{ marginTop: 4 }} accessibilityRole="button">
-                    <Text variant="caption" color={colors.text}>
-                      Adicionar transcrição falada (colar / SRT / OAuth) →
+                      Abrir transcrição completa e busca ({transcript.segments.length} trechos) →
                     </Text>
                   </Pressable>
                 </View>
               ) : (
-                <View style={{ gap: 6 }}>
-                  <Text variant="caption" color={colors.textMuted}>
-                    Nenhuma transcrição salva ainda. Toque em Transcrição para colar texto, importar SRT/VTT ou buscar legenda oficial (OAuth). Os 4 botões acima já analisam título e descrição imediatamente.
-                  </Text>
+                <View style={{ gap: 10 }}>
+                  {transcribeError ? (
+                    <Text variant="caption" color={colors.danger}>
+                      {transcribeError}
+                    </Text>
+                  ) : null}
+
+                  {getIsApiConfigured() ? (
+                    <Button
+                      label="Transcrever com Gemini"
+                      size="sm"
+                      variant="primary"
+                      icon={<Sparkles size={13} color={colors.black} strokeWidth={1.7} />}
+                      onPress={() => void transcribeWithGemini()}
+                    />
+                  ) : (
+                    <Button
+                      label="Conectar servidor MIND"
+                      size="sm"
+                      variant="secondary"
+                      icon={<Settings size={13} color={colors.text} strokeWidth={1.5} />}
+                      onPress={() => router.push('/settings')}
+                    />
+                  )}
+
+                  {chapters.length > 0 ? (
+                    <View style={{ gap: 6, marginTop: 2 }}>
+                      {chapters.slice(0, 4).map((ch) => (
+                        <View key={`${ch.seconds}-${ch.title}`} style={{ flexDirection: 'row', gap: 8 }}>
+                          <Text variant="caption" color={colors.textMuted} style={{ fontVariant: ['tabular-nums'] }}>
+                            [{formatChapterTimestamp(ch.seconds)}]
+                          </Text>
+                          <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }} numberOfLines={1}>
+                            {ch.title}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  ) : !transcribeError ? (
+                    <Text variant="caption" color={colors.textMuted}>
+                      {getIsApiConfigured()
+                        ? 'Toque acima para transcrever com Gemini ou abra Transcrição para colar/importar SRT ou VTT.'
+                        : 'Conecte o Servidor MIND em Configurações para transcrição automática com Gemini, ou cole um SRT/VTT em Transcrição.'}
+                    </Text>
+                  ) : null}
+
+                  <Pressable onPress={() => openMindAi('transcript')} accessibilityRole="button">
+                    <Text variant="caption" color={colors.textSecondary}>
+                      Colar texto ou importar SRT/VTT →
+                    </Text>
+                  </Pressable>
                 </View>
               )
             ) : null}
@@ -974,6 +1060,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  geminiBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.pill,
+    backgroundColor: colors.black,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  transcribingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.black,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  transcriptScroll: {
+    maxHeight: 240,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    backgroundColor: colors.black,
+    padding: 10,
+  },
+  transcriptTimestamp: {
+    fontVariant: ['tabular-nums'],
+    minWidth: 48,
   },
   shortcutRow: {
     flexDirection: 'row',

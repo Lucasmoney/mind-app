@@ -444,6 +444,14 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
           />
+          {!serverInput.trim() ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Chip
+                label="Rede local: 192.168.50.105:3001"
+                onPress={() => setServerInput('http://192.168.50.105:3001')}
+              />
+            </View>
+          ) : null}
           <Button
             label={serverTesting ? 'Testando conexão…' : 'Testar e salvar servidor'}
             size="sm"

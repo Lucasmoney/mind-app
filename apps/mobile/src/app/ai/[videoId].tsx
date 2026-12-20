@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowLeft, CheckCircle2, FileText, Sparkles, StickyNote } from 'lucide-react-native';
 import { formatTimestamp, type Video } from '@mind/core';
@@ -24,6 +24,7 @@ import {
   TRANSCRIPT_SOURCE_BADGE,
   type AiVideoContext,
 } from '@/features/ai/service';
+import { getIsApiConfigured } from '@/services/apiClient';
 import { useLibraryStore } from '@/state/library';
 import { useEconomyStore } from '@/state/economy';
 import { useUiStore } from '@/state/ui';
@@ -47,6 +48,7 @@ export default function AiScreen() {
     channelName?: string;
     description?: string;
     durationSeconds?: string;
+    youtubeId?: string;
   }>();
   const videoId = params.videoId ?? '';
   const router = useRouter();
@@ -59,9 +61,10 @@ export default function AiScreen() {
 
   const fallbackParamVideo: Video | undefined = useMemo(() => {
     if (!params.title) return undefined;
+    const resolvedYt = params.youtubeId ?? (videoId.startsWith('yt-') ? videoId.slice(3) : undefined);
     return {
       id: videoId,
-      ...(videoId.startsWith('yt-') ? { youtubeId: videoId.slice(3) } : {}),
+      ...(resolvedYt ? { youtubeId: resolvedYt } : {}),
       title: params.title,
       channelId: 'external',
       channelName: params.channelName ?? 'YouTube',
@@ -75,7 +78,7 @@ export default function AiScreen() {
       clickbaitScore: 0,
       isDemo: false,
     };
-  }, [params.channelName, params.description, params.durationSeconds, params.title, videoId]);
+  }, [params.channelName, params.description, params.durationSeconds, params.title, params.youtubeId, videoId]);
 
   const video: Video | undefined = useMemo(() => {
     if (fetchedVideo) {
@@ -96,12 +99,27 @@ export default function AiScreen() {
     hasTranscript,
     importing,
     fetchingOfficial,
+    transcribing,
+    transcribeError,
+    transcribedWithGemini,
     officialNotice,
     importFile,
     importPastedText,
     fetchOfficialCaptions,
+    transcribeWithGemini,
     clearTranscript,
-  } = useTranscript(videoId);
+  } = useTranscript(videoId, {
+    autoTranscribe: true,
+    video: video
+      ? {
+          title: video.title,
+          channelName: video.channelName,
+          description: video.description,
+          durationSeconds: video.durationSeconds,
+          youtubeId: video.youtubeId,
+        }
+      : undefined,
+  });
 
   const requestedTab = TABS.some((item) => item.id === params.tab) ? (params.tab as string) : 'summary';
   const [active, setActive] = useState(requestedTab);
@@ -229,7 +247,7 @@ export default function AiScreen() {
             >
               <CheckCircle2 size={12} color={colors.positive} strokeWidth={1.8} />
               <Text variant="caption" color={colors.textSecondary}>
-                {TRANSCRIPT_SOURCE_BADGE}
+                {transcribedWithGemini ? 'Transcrito com Gemini' : TRANSCRIPT_SOURCE_BADGE}
               </Text>
             </View>
             {active !== 'transcript' ? (
@@ -241,34 +259,62 @@ export default function AiScreen() {
             ) : null}
           </View>
         ) : active !== 'transcript' ? (
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              marginTop: 4,
-              borderWidth: 1,
-              borderColor: colors.line,
-              borderRadius: radius.md,
-              backgroundColor: colors.surface,
-              paddingHorizontal: 12,
-              paddingVertical: 9,
-            }}
-          >
-            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <FileText size={13} color={colors.textMuted} strokeWidth={1.5} />
-              <Text variant="caption" color={colors.textMuted} style={{ flex: 1 }}>
-                Sem transcrição falada — usando título, descrição e capítulos oficiais
+          transcribing ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                marginTop: 4,
+                borderWidth: 1,
+                borderColor: colors.line,
+                borderRadius: radius.md,
+                backgroundColor: colors.surface,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+              }}
+            >
+              <ActivityIndicator size="small" color={colors.textSecondary} />
+              <Text variant="caption" color={colors.textSecondary} style={{ flex: 1 }}>
+                Transcrevendo vídeo com Gemini...
               </Text>
             </View>
-            <Button
-              label="Adicionar transcrição"
-              size="sm"
-              variant="secondary"
-              onPress={() => setActive('transcript')}
-            />
-          </View>
+          ) : (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                marginTop: 4,
+                borderWidth: 1,
+                borderColor: colors.line,
+                borderRadius: radius.md,
+                backgroundColor: colors.surface,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+              }}
+            >
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <FileText size={13} color={colors.textMuted} strokeWidth={1.5} />
+                <Text variant="caption" color={colors.textMuted} style={{ flex: 1 }}>
+                  {transcribeError ?? 'Sem transcrição falada — usando título, descrição e capítulos oficiais'}
+                </Text>
+              </View>
+              <Button
+                label={getIsApiConfigured() && Boolean(video.youtubeId || videoId.startsWith('yt-')) ? 'Transcrever' : 'Adicionar'}
+                size="sm"
+                variant="secondary"
+                onPress={() => {
+                  if (getIsApiConfigured() && (video.youtubeId || videoId.startsWith('yt-'))) {
+                    void transcribeWithGemini();
+                  } else {
+                    setActive('transcript');
+                  }
+                }}
+              />
+            </View>
+          )
         ) : null}
       </View>
 
@@ -311,42 +357,54 @@ export default function AiScreen() {
       </ScrollView>
 
       <View style={{ marginTop: 20 }}>
-        {active === 'summary' ? (
-          <SummaryPanel
-            videoId={video.id}
-            transcript={activeTranscript}
-            categoryId={video.categoryIds[0]}
-            video={videoContext}
-            autoRun={autoRunTarget === 'summary'}
-          />
-        ) : null}
-        {active === 'explain' ? (
-          <ExplainPanel
-            videoId={video.id}
-            categoryId={video.categoryIds[0]}
-            transcript={activeTranscript}
-            video={videoContext}
-            autoRun={autoRunTarget === 'explain'}
-          />
-        ) : null}
-        {active === 'mindmap' ? (
-          <MindMapPanel
-            videoId={video.id}
-            categoryId={video.categoryIds[0]}
-            transcript={activeTranscript}
-            video={videoContext}
-            autoRun={autoRunTarget === 'mindmap'}
-          />
-        ) : null}
-        {active === 'apply' ? (
-          <ApplyPanel
-            videoId={video.id}
-            transcript={activeTranscript}
-            categoryId={video.categoryIds[0]}
-            video={videoContext}
-            autoRun={autoRunTarget === 'apply'}
-          />
-        ) : null}
+        {(() => {
+          const awaitingAutoTranscribe =
+            !hasTranscript &&
+            !transcribeError &&
+            getIsApiConfigured() &&
+            Boolean(video.youtubeId || videoId.startsWith('yt-'));
+          const readyForAutoRun = !transcribing && !awaitingAutoTranscribe;
+          return (
+            <>
+              {active === 'summary' ? (
+                <SummaryPanel
+                  videoId={video.id}
+                  transcript={activeTranscript}
+                  categoryId={video.categoryIds[0]}
+                  video={videoContext}
+                  autoRun={autoRunTarget === 'summary' && readyForAutoRun}
+                />
+              ) : null}
+              {active === 'explain' ? (
+                <ExplainPanel
+                  videoId={video.id}
+                  categoryId={video.categoryIds[0]}
+                  transcript={activeTranscript}
+                  video={videoContext}
+                  autoRun={autoRunTarget === 'explain' && readyForAutoRun}
+                />
+              ) : null}
+              {active === 'mindmap' ? (
+                <MindMapPanel
+                  videoId={video.id}
+                  categoryId={video.categoryIds[0]}
+                  transcript={activeTranscript}
+                  video={videoContext}
+                  autoRun={autoRunTarget === 'mindmap' && readyForAutoRun}
+                />
+              ) : null}
+              {active === 'apply' ? (
+                <ApplyPanel
+                  videoId={video.id}
+                  transcript={activeTranscript}
+                  categoryId={video.categoryIds[0]}
+                  video={videoContext}
+                  autoRun={autoRunTarget === 'apply' && readyForAutoRun}
+                />
+              ) : null}
+            </>
+          );
+        })()}
         {active === 'transcript' ? (
           <TranscriptPanel
             transcript={activeTranscript}
@@ -354,8 +412,15 @@ export default function AiScreen() {
             description={video.description}
             importing={importing}
             fetchingOfficial={fetchingOfficial}
+            transcribing={transcribing}
+            transcribeError={transcribeError}
+            transcribedWithGemini={transcribedWithGemini}
+            isApiConfigured={getIsApiConfigured()}
+            canAutoTranscribe={Boolean(video.youtubeId || videoId.startsWith('yt-'))}
             officialNotice={officialNotice}
             isDemo={video.isDemo}
+            onTranscribeWithGemini={() => transcribeWithGemini()}
+            onOpenSettings={() => router.push('/settings')}
             onImportFile={importFile}
             onPasteText={importPastedText}
             onFetchOfficial={() => fetchOfficialCaptions(video.youtubeId)}
