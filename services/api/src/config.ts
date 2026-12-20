@@ -58,7 +58,7 @@ export interface AppConfig {
 export const DEFAULT_MODELS = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-5',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
 } as const;
 
 /** Empty strings in `.env` mean "not configured", not "configured with ''". */
