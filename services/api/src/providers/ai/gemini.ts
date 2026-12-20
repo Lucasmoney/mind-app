@@ -13,6 +13,10 @@ export function createGeminiProvider(options: {
     model: options.model,
     async complete(request): Promise<AiCompletion> {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(options.model)}:generateContent`;
+      const isGemini3 = options.model.startsWith('gemini-3');
+      const maxOutputTokens = isGemini3
+        ? Math.max(request.maxOutputTokens ?? 2000, 8192)
+        : (request.maxOutputTokens ?? 2000);
       const data = await postJson(fetchImpl, url, {
         method: 'POST',
         headers: {
@@ -24,8 +28,9 @@ export function createGeminiProvider(options: {
           contents: [{ role: 'user', parts: [{ text: request.prompt }] }],
           generationConfig: {
             temperature: request.temperature ?? 0.4,
-            maxOutputTokens: request.maxOutputTokens ?? 2000,
+            maxOutputTokens,
             ...(request.json ? { responseMimeType: 'application/json' } : {}),
+            ...(isGemini3 ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {}),
           },
         }),
       });
