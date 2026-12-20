@@ -22,7 +22,8 @@ import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useSessionStore } from '@/state/session';
 import { useVideosStore } from '@/state/videos';
-import { isApiConfigured } from '@/services/apiClient';
+import { getIsApiConfigured } from '@/services/apiClient';
+import { searchPublicYoutube } from '@/services/youtubePublic';
 import {
   isQuotaExceededError,
   youtubeService,
@@ -103,7 +104,7 @@ export default function ExploreScreen() {
   const [items, setItems] = useState<MindVideo[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | null>(null);
   const [exploreHasMore, setExploreHasMore] = useState(false);
-  const [source, setSource] = useState<'youtube' | 'catalog' | 'demo' | 'offline'>('offline');
+  const [source, setSource] = useState<'youtube' | 'youtube_public' | 'catalog' | 'demo' | 'offline'>('offline');
   const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -144,55 +145,98 @@ export default function ExploreScreen() {
 
   const loadExplore = useCallback(
     async (limit: number, isMore = false) => {
-      if (!isApiConfigured) {
-        setItems(demoCategoryItems);
-        setSource('offline');
-        setExploreHasMore(false);
-        setNextPageToken(null);
-        setQuotaExceeded(false);
-        setError(undefined);
-        setSetupRequired({
-          integration: 'api',
-          envVar: 'EXPO_PUBLIC_API_URL',
-          hint: 'Configure EXPO_PUBLIC_API_URL para carregar descobertas reais do YouTube via GET /v1/videos/explore.',
-        });
-        return;
-      }
-
       const seq = ++requestSeq.current;
       if (isMore) setLoadingMore(true);
       else setLoading(true);
       setError(undefined);
       setQuotaExceeded(false);
 
+      const loadPublicFallback = async (): Promise<boolean> => {
+        try {
+          const publicItems = await searchPublicYoutube({
+            ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
+            limit,
+          });
+          if (seq !== requestSeq.current) return true;
+          if (publicItems.length > 0) {
+            rememberVideos(publicItems);
+            setItems(publicItems);
+            setSource('youtube_public');
+            setSetupRequired(null);
+            setNextPageToken(null);
+            setExploreHasMore(limit < MAX_EXPLORE_LIMIT && publicItems.length >= limit);
+            return true;
+          }
+        } catch {
+          // Network/RSS failure falls through to demo fallback.
+        }
+        return false;
+      };
+
       try {
+        if (!getIsApiConfigured()) {
+          if (await loadPublicFallback()) return;
+          if (seq !== requestSeq.current) return;
+          setItems(demoCategoryItems);
+          setSource('offline');
+          setExploreHasMore(false);
+          setNextPageToken(null);
+          setSetupRequired({
+            integration: 'api',
+            envVar: 'EXPO_PUBLIC_API_URL',
+            hint: 'Configure EXPO_PUBLIC_API_URL para carregar descobertas reais do YouTube via GET /v1/videos/explore.',
+          });
+          return;
+        }
+
         const response = await youtubeService.exploreVideos({
           ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
           limit,
         });
         if (seq !== requestSeq.current) return;
 
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+
+        if (response.items.length > 0 && response.source !== 'demo' && response.searchEnabled) {
+          rememberVideos(response.items);
+          setItems(response.items);
+          setSource(response.source);
+          setSetupRequired(response.setupRequired);
+          setNextPageToken(response.nextPageToken);
+          setExploreHasMore(
+            Boolean(response.hasMore) ||
+              (response.searchEnabled && limit < MAX_EXPLORE_LIMIT && response.items.length >= limit),
+          );
+          return;
+        }
+
+        if (await loadPublicFallback()) return;
+        if (seq !== requestSeq.current) return;
+
         setSource(response.source);
         setSetupRequired(response.setupRequired);
-        setQuotaExceeded(Boolean(response.quotaExceeded));
         setNextPageToken(response.nextPageToken);
-        setExploreHasMore(
-          Boolean(response.hasMore) ||
-            (response.searchEnabled && limit < MAX_EXPLORE_LIMIT && response.items.length >= limit),
-        );
-
+        setExploreHasMore(false);
         if (response.items.length > 0) {
           rememberVideos(response.items);
           setItems(response.items);
-        } else if (response.source === 'demo' || !response.searchEnabled) {
-          setItems(demoCategoryItems);
         } else {
-          setItems([]);
+          setItems(demoCategoryItems);
         }
       } catch (caught) {
         if (seq !== requestSeq.current) return;
-        if (isQuotaExceededError(caught)) {
-          setQuotaExceeded(true);
+        const quota = isQuotaExceededError(caught);
+        if (quota) setQuotaExceeded(true);
+
+        if (await loadPublicFallback()) {
+          if (quota) {
+            setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
+          }
+          return;
+        }
+        if (seq !== requestSeq.current) return;
+
+        if (quota) {
           setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
         } else {
           setError(caught instanceof Error ? caught.message : 'Não foi possível carregar descobertas.');
@@ -212,26 +256,52 @@ export default function ExploreScreen() {
 
   const loadSearch = useCallback(
     async (pageToken?: string, append = false) => {
-      if (!isApiConfigured) {
-        setItems(demoCategoryItems);
-        setSource('offline');
-        setNextPageToken(null);
-        setExploreHasMore(false);
-        setSetupRequired({
-          integration: 'api',
-          envVar: 'EXPO_PUBLIC_API_URL',
-          hint: 'Configure EXPO_PUBLIC_API_URL para buscar vídeos reais do YouTube.',
-        });
-        return;
-      }
-
       const seq = ++requestSeq.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
       setError(undefined);
       setQuotaExceeded(false);
 
+      const loadPublicFallback = async (): Promise<boolean> => {
+        if (append) return false;
+        try {
+          const publicItems = await searchPublicYoutube({
+            ...(trimmedQuery.length >= 2 ? { q: trimmedQuery } : {}),
+            ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
+            limit: 16,
+          });
+          if (seq !== requestSeq.current) return true;
+          if (publicItems.length > 0) {
+            rememberVideos(publicItems);
+            setItems(publicItems);
+            setSource('youtube_public');
+            setSetupRequired(null);
+            setNextPageToken(null);
+            setExploreHasMore(false);
+            return true;
+          }
+        } catch {
+          // Network/RSS failure falls through to demo fallback.
+        }
+        return false;
+      };
+
       try {
+        if (!getIsApiConfigured()) {
+          if (await loadPublicFallback()) return;
+          if (seq !== requestSeq.current) return;
+          setItems(demoCategoryItems);
+          setSource('offline');
+          setNextPageToken(null);
+          setExploreHasMore(false);
+          setSetupRequired({
+            integration: 'api',
+            envVar: 'EXPO_PUBLIC_API_URL',
+            hint: 'Configure EXPO_PUBLIC_API_URL para buscar vídeos reais do YouTube.',
+          });
+          return;
+        }
+
         const response = await youtubeService.searchVideos({
           q: trimmedQuery,
           ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
@@ -241,22 +311,40 @@ export default function ExploreScreen() {
         });
         if (seq !== requestSeq.current) return;
 
-        setSource(response.source);
-        setSetupRequired(response.setupRequired);
         setQuotaExceeded(Boolean(response.quotaExceeded));
-        setNextPageToken(response.nextPageToken);
-        setExploreHasMore(Boolean(response.nextPageToken));
 
-        if (response.source === 'youtube' || response.source === 'catalog') {
+        if ((response.source === 'youtube' || response.source === 'catalog') && response.searchEnabled) {
           rememberVideos(response.items);
           setItems((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
-        } else {
-          setItems(append ? items : demoCategoryItems);
+          setSource(response.source);
+          setSetupRequired(response.setupRequired);
+          setNextPageToken(response.nextPageToken);
+          setExploreHasMore(Boolean(response.nextPageToken));
+          return;
         }
+
+        if (await loadPublicFallback()) return;
+        if (seq !== requestSeq.current) return;
+
+        setSource(response.source);
+        setSetupRequired(response.setupRequired);
+        setNextPageToken(response.nextPageToken);
+        setExploreHasMore(Boolean(response.nextPageToken));
+        if (!append) setItems(demoCategoryItems);
       } catch (caught) {
         if (seq !== requestSeq.current) return;
-        if (isQuotaExceededError(caught)) {
-          setQuotaExceeded(true);
+        const quota = isQuotaExceededError(caught);
+        if (quota) setQuotaExceeded(true);
+
+        if (await loadPublicFallback()) {
+          if (quota) {
+            setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
+          }
+          return;
+        }
+        if (seq !== requestSeq.current) return;
+
+        if (quota) {
           setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
         } else {
           setError(caught instanceof Error ? caught.message : 'A busca falhou.');
@@ -269,7 +357,7 @@ export default function ExploreScreen() {
         }
       }
     },
-    [trimmedQuery, activeCategoryId, duration, demoCategoryItems, rememberVideos, items],
+    [trimmedQuery, activeCategoryId, duration, demoCategoryItems, rememberVideos],
   );
 
   useEffect(() => {
@@ -325,7 +413,9 @@ export default function ExploreScreen() {
   const rest = filtered.slice(1);
   const usingDemo = source === 'demo' || source === 'offline';
 
-  const canLoadMore = isApiConfigured && (isSearchMode ? Boolean(nextPageToken) : exploreHasMore && exploreLimit < MAX_EXPLORE_LIMIT);
+  const canLoadMore = isSearchMode
+    ? Boolean(nextPageToken)
+    : exploreHasMore && exploreLimit < MAX_EXPLORE_LIMIT;
 
   const handleLoadMore = () => {
     if (loadingMore) return;
@@ -399,7 +489,9 @@ export default function ExploreScreen() {
               subtitle={
                 source === 'youtube'
                   ? 'Seleção oficial do YouTube, sem feed infinito.'
-                  : 'Uma escolha por vez, sem feed infinito.'
+                  : source === 'youtube_public'
+                    ? 'Vídeos reais do YouTube via feeds públicos.'
+                    : 'Uma escolha por vez, sem feed infinito.'
               }
             />
             <VideoPoster
@@ -469,7 +561,7 @@ export default function ExploreScreen() {
           />
         ) : null}
 
-        {!quotaExceeded && setupRequired && source !== 'youtube' && source !== 'catalog' ? (
+        {!quotaExceeded && setupRequired && source !== 'youtube' && source !== 'youtube_public' && source !== 'catalog' ? (
           <Notice
             title={source === 'offline' ? 'API do MIND não configurada' : 'YouTube não conectado no servidor'}
             body={`${setupRequired.hint} Variável: ${setupRequired.envVar}.`}

@@ -442,6 +442,8 @@ export function selectChannelsForQuery(options: {
   categoryId?: string;
   channelId?: string;
 }): PublicYoutubeChannel[] {
+  const categoryId = options.categoryId === 'documentary' ? 'documentaries' : options.categoryId;
+
   if (options.channelId) {
     const curated = CHANNEL_BY_ID.get(options.channelId);
     if (curated) return [curated];
@@ -452,7 +454,7 @@ export function selectChannelsForQuery(options: {
           name: 'Canal do YouTube',
           handle: '',
           description: '',
-          categoryIds: options.categoryId ? [options.categoryId] : [],
+          categoryIds: categoryId ? [categoryId] : [],
           kind: 'educational',
           language: 'pt-BR',
           priority: 0,
@@ -470,9 +472,9 @@ export function selectChannelsForQuery(options: {
       let score = 0;
       const name = normalizeText(channel.name);
       if (tokens.some((token) => name.includes(token))) score += 10;
-      for (const categoryId of channel.categoryIds) {
-        if (inferred.has(categoryId)) score += 5;
-        if (options.categoryId && categoryId === options.categoryId) score += 4;
+      for (const itemCategoryId of channel.categoryIds) {
+        if (inferred.has(itemCategoryId)) score += 5;
+        if (categoryId && itemCategoryId === categoryId) score += 4;
       }
       score += channel.priority / 100;
       return { channel, score };
@@ -480,8 +482,8 @@ export function selectChannelsForQuery(options: {
     return scored.slice(0, MAX_SEARCH_CHANNELS).map((entry) => entry.channel);
   }
 
-  if (options.categoryId) {
-    const matching = PUBLIC_YOUTUBE_CHANNELS.filter((channel) => channel.categoryIds.includes(options.categoryId!));
+  if (categoryId) {
+    const matching = PUBLIC_YOUTUBE_CHANNELS.filter((channel) => channel.categoryIds.includes(categoryId));
     if (matching.length > 0) {
       return [...matching].sort((a, b) => b.priority - a.priority).slice(0, MAX_SEARCH_CHANNELS);
     }
@@ -573,8 +575,9 @@ export async function searchPublicYoutube(options: PublicYoutubeSearchOptions = 
     }
   }
 
-  if (options.categoryId) {
-    items = items.filter((video) => video.categoryIds.includes(options.categoryId!));
+  const categoryId = options.categoryId === 'documentary' ? 'documentaries' : options.categoryId;
+  if (categoryId) {
+    items = items.filter((video) => video.categoryIds.includes(categoryId));
   }
   const q = options.q?.trim();
   if (q) {

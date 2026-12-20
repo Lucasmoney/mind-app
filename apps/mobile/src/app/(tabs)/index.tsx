@@ -194,9 +194,11 @@ export default function HomeScreen() {
           Poucas escolhas, nenhum feed infinito
           {discoveries.source === 'youtube'
             ? ' · resultados oficiais do YouTube'
-            : discoveries.source === 'catalog'
-              ? ' · catálogo sincronizado'
-              : ' · conteúdo de demonstração'}
+            : discoveries.source === 'youtube_public'
+              ? ' · canais do YouTube via feeds oficiais'
+              : discoveries.source === 'catalog'
+                ? ' · catálogo sincronizado'
+                : ' · conteúdo de demonstração'}
         </Text>
 
         {discoveries.quotaExceeded ? (
@@ -209,7 +211,11 @@ export default function HomeScreen() {
           </View>
         ) : null}
 
-        {!discoveries.quotaExceeded && discoveries.setupRequired && discoveries.source !== 'youtube' && discoveries.source !== 'catalog' ? (
+        {!discoveries.quotaExceeded &&
+        discoveries.setupRequired &&
+        discoveries.source !== 'youtube' &&
+        discoveries.source !== 'youtube_public' &&
+        discoveries.source !== 'catalog' ? (
           <View style={{ marginTop: 10 }}>
             <Notice
               title={discoveries.source === 'offline' ? 'API do MIND não configurada' : 'YouTube não conectado no servidor'}

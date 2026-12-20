@@ -151,6 +151,23 @@ async function callApi<T>(path: string, body: unknown): Promise<T> {
   return apiRequest<T>(path, { method: 'POST', body: JSON.stringify(body) });
 }
 
+function buildVideoMeta(context?: AiVideoContext) {
+  if (!context) return undefined;
+  const title = context.title.trim().slice(0, 300);
+  if (!title) return undefined;
+  const channelName = context.channelName.trim().slice(0, 200);
+  const durationSeconds =
+    typeof context.durationSeconds === 'number' && Number.isFinite(context.durationSeconds)
+      ? Math.min(86_400, Math.max(0, Math.round(context.durationSeconds)))
+      : undefined;
+  return {
+    title,
+    ...(channelName ? { channelName } : {}),
+    ...(context.description !== undefined ? { description: context.description.slice(0, 10_000) } : {}),
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+  };
+}
+
 function localSuccess<T>(value: T, basis: AiSourceBasis): AiSuccess<T> {
   return {
     ok: true,
@@ -213,10 +230,12 @@ export async function aiSummary(
 
   if (resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ content?: unknown; grounding?: string; sourceBasis?: string }>('/v1/ai/summary', {
         videoId: resolvedId,
         mode,
         ...(usable ? { transcript } : {}),
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseSummaryContent(raw.content);
       if (!parsed.ok) {
@@ -244,9 +263,11 @@ export async function aiMindMap(
 
   if (resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/mindmap', {
         videoId: resolvedId,
         ...(usable ? { transcript } : {}),
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseMindMapDraft(raw);
       if (!parsed.ok) {
@@ -274,9 +295,11 @@ export async function aiQuiz(
 
   if (resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/quiz', {
         videoId: resolvedId,
         ...(usable ? { transcript } : {}),
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseQuizDraft(raw);
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Quiz inválido.', true) };
@@ -302,9 +325,11 @@ export async function aiApplyToday(
 
   if (resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/apply-today', {
         videoId: resolvedId,
         ...(usable ? { transcript } : {}),
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseApplyTodayPlan(raw, resolvedId);
       if (!parsed.ok) {
@@ -337,11 +362,13 @@ export async function aiChat(
   // Backend /v1/ai/chat requires a full transcript; without one, analyze metadata honestly locally.
   if (usable && resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ answer?: unknown; sourceBasis?: string }>('/v1/ai/chat', {
         videoId: resolvedId,
         question,
         history,
         transcript,
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseChatAnswer(raw.answer);
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Resposta inválida.', true) };
@@ -369,11 +396,13 @@ export async function aiExplain(
 
   if (resolvedId && (await canUseApi())) {
     try {
+      const videoMeta = buildVideoMeta(video);
       const raw = await callApi<{ answer?: string; sourceBasis?: string }>('/v1/ai/explain', {
         videoId: resolvedId,
         concept,
         style,
         ...(usable ? { transcript } : {}),
+        ...(videoMeta ? { videoMeta } : {}),
       });
       const parsed = parseChatAnswer({ answer: raw.answer ?? '', references: [] });
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Explicação inválida.', true) };

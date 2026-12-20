@@ -117,6 +117,59 @@ describeWithDatabase('estados não configurados (integração)', () => {
     expect(read.json().segments[0].text).toContain('filosofia');
   });
 
+  it('auto-cadastra vídeo yt-* via videoMeta em /v1/transcripts e /v1/ai/summary, mantendo 404 para missing-video', async () => {
+    const user = await registerUser(ctx.app);
+
+    const upload = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/transcripts',
+      headers: user.headers,
+      payload: {
+        videoId: 'yt-abcdefghijk',
+        content: SRT,
+        videoMeta: {
+          title: 'Vídeo YouTube RSS',
+          channelId: 'UCtestchannel',
+          channelName: 'Canal Teste',
+          description: 'Descrição real.',
+          durationSeconds: 420,
+        },
+      },
+    });
+    expect(upload.statusCode).toBe(201);
+    expect(upload.json().videoId).toBe('yt-abcdefghijk');
+
+    const storedVideo = await ctx.prisma.video.findUnique({ where: { id: 'yt-abcdefghijk' } });
+    expect(storedVideo).toMatchObject({
+      id: 'yt-abcdefghijk',
+      youtubeId: 'abcdefghijk',
+      title: 'Vídeo YouTube RSS',
+      channelName: 'Canal Teste',
+      durationSeconds: 420,
+    });
+
+    const summary = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/ai/summary',
+      headers: user.headers,
+      payload: {
+        videoId: 'yt-lmnopqrstuv',
+        videoMeta: { title: 'Outro Vídeo YouTube', channelName: 'Outro Canal' },
+      },
+    });
+    expect(summary.statusCode).toBe(503);
+    expect(summary.json().error.code).toBe('provider_not_configured');
+
+    const missing = await ctx.app.inject({
+      method: 'POST',
+      url: '/v1/transcripts',
+      headers: user.headers,
+      payload: { videoId: 'missing-video', content: SRT },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().error.code).toBe('not_found');
+  });
+
   it('rejeita legenda inválida com 400', async () => {
     const user = await registerUser(ctx.app);
     const video = await createVideoFixture(ctx.prisma);

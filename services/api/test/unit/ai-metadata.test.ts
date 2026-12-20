@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { summaryMetadataPrompt } from '../../src/modules/ai/ai.prompts.js';
 import { createAiService } from '../../src/modules/ai/ai.service.js';
 import type { AiRepository } from '../../src/modules/ai/ai.repository.js';
+import { createTranscriptService } from '../../src/modules/transcripts/transcripts.service.js';
+import type { TranscriptRepository } from '../../src/modules/transcripts/transcripts.repository.js';
 import type { AiCompletionRequest, AiProvider } from '../../src/providers/ai/types.js';
 
 describe('metadata-only AI prompt', () => {
@@ -50,6 +52,27 @@ function fakeAiRepository(overrides: Partial<AiRepository> = {}): AiRepository {
       isKids: false,
       clickbaitScore: 0,
       language: 'pt',
+      isDemo: false,
+      createdAt: new Date(),
+    })),
+    upsertVideoForAi: vi.fn(async (videoId, meta) => ({
+      id: videoId,
+      youtubeId: videoId.startsWith('yt-') ? videoId.slice(3) : videoId,
+      title: meta.title,
+      channelId: meta.channelId ?? 'youtube-external',
+      channelName: meta.channelName ?? 'YouTube',
+      description: meta.description ?? '',
+      thumbnailUrl: meta.thumbnailUrl ?? null,
+      durationSeconds: meta.durationSeconds ?? 0,
+      categoryIds: [],
+      kind: 'educational',
+      publishedAt: new Date('2026-12-20T00:00:00Z'),
+      viewCount: null,
+      likeCount: null,
+      isShort: false,
+      isKids: false,
+      clickbaitScore: 0,
+      language: meta.language ?? null,
       isDemo: false,
       createdAt: new Date(),
     })),
@@ -257,5 +280,159 @@ describe('ai service metadata fallback, disclosure and providers status', () => 
     expect(serialized).not.toContain(secretAnthropic);
     expect(serialized).not.toContain(secretGemini);
     expect(serialized).not.toContain('apiKey');
+  });
+});
+
+describe('auto-upsert of YouTube videos via videoMeta or official oEmbed', () => {
+  function summaryProvider(): AiProvider {
+    return {
+      id: 'openai',
+      model: 'gpt-4o-mini',
+      complete: vi.fn(async () => ({
+        text: JSON.stringify({
+          centralIdea: 'Ideia central do vídeo do YouTube',
+          overview: 'Visão geral baseada nos metadados.',
+          keyPoints: ['Ponto 1'],
+          concepts: ['Conceito 1'],
+          arguments: [],
+          examples: [],
+          conclusion: 'Conclusão.',
+          timestamps: [],
+        }),
+        inputTokens: 100,
+        outputTokens: 60,
+        provider: 'openai' as const,
+        model: 'gpt-4o-mini',
+      })),
+    };
+  }
+
+  it('auto-upserts non-existent yt-abcdefghijk when videoMeta is provided and succeeds', async () => {
+    const repo = fakeAiRepository({ findVideo: vi.fn(async () => null) });
+    const service = createAiService({ provider: summaryProvider(), repository: repo });
+
+    const res = await service.summary('user-1', {
+      videoId: 'yt-abcdefghijk',
+      mode: 'short',
+      save: true,
+      videoMeta: {
+        title: 'Aula Real do YouTube',
+        channelId: 'UC123456',
+        channelName: 'Canal Ciência',
+        description: 'Descrição do RSS oficial.',
+        durationSeconds: 600,
+        thumbnailUrl: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+        language: 'pt',
+      },
+    });
+
+    expect(repo.upsertVideoForAi).toHaveBeenCalledWith('yt-abcdefghijk', {
+      title: 'Aula Real do YouTube',
+      channelId: 'UC123456',
+      channelName: 'Canal Ciência',
+      description: 'Descrição do RSS oficial.',
+      durationSeconds: 600,
+      thumbnailUrl: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+      language: 'pt',
+    });
+    expect(res.videoId).toBe('yt-abcdefghijk');
+    expect(res.sourceBasis).toBe('metadata_only');
+  });
+
+  it('auto-upserts yt-abcdefghijk via official youtube oEmbed when videoMeta is omitted', async () => {
+    const repo = fakeAiRepository({ findVideo: vi.fn(async () => null) });
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe(
+        'https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabcdefghijk&format=json',
+      );
+      return new Response(
+        JSON.stringify({
+          title: 'Título via oEmbed',
+          author_name: 'Autor Oficial',
+          thumbnail_url: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const service = createAiService({
+      provider: summaryProvider(),
+      repository: repo,
+      fetchImpl: fetchMock,
+    });
+
+    const res = await service.summary('user-1', {
+      videoId: 'yt-abcdefghijk',
+      mode: 'short',
+      save: true,
+    });
+
+    expect(repo.upsertVideoForAi).toHaveBeenCalledWith('yt-abcdefghijk', {
+      title: 'Título via oEmbed',
+      channelName: 'Autor Oficial',
+      thumbnailUrl: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+    });
+    expect(res.videoId).toBe('yt-abcdefghijk');
+  });
+
+  it('still throws not_found for bogus non-YouTube ID without videoMeta', async () => {
+    const repo = fakeAiRepository({ findVideo: vi.fn(async () => null) });
+    const fetchMock = vi.fn() as unknown as typeof fetch;
+    const service = createAiService({
+      provider: summaryProvider(),
+      repository: repo,
+      fetchImpl: fetchMock,
+    });
+
+    await expect(
+      service.summary('user-1', { videoId: 'missing-video', mode: 'short', save: true }),
+    ).rejects.toMatchObject({ statusCode: 404, code: 'not_found' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(repo.upsertVideoForAi).not.toHaveBeenCalled();
+  });
+
+  it('transcript upload auto-upserts yt-abcdefghijk via videoMeta/oEmbed and throws 404 for missing-video', async () => {
+    const upsertVideoForAi = vi.fn(async (videoId: string, meta: { title: string }) => ({
+      id: videoId,
+      youtubeId: 'abcdefghijk',
+      title: meta.title,
+    }));
+    const transcriptRepo = {
+      findVideo: vi.fn(async () => null),
+      upsertVideoForAi,
+      upsert: vi.fn(async (_userId: string, videoId: string, data: { segments: unknown[]; language?: string }) => ({
+        videoId,
+        source: 'user_provided' as const,
+        language: data.language ?? null,
+        segments: data.segments,
+      })),
+      find: vi.fn(async () => null),
+      remove: vi.fn(async () => ({ count: 0 })),
+    } as unknown as TranscriptRepository;
+
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          title: 'Vídeo oEmbed',
+          author_name: 'Canal oEmbed',
+          thumbnail_url: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch;
+
+    const service = createTranscriptService(transcriptRepo, { fetchImpl: fetchMock });
+    const srt = '1\n00:00:01,000 --> 00:00:03,000\nTexto da legenda.';
+
+    const uploaded = await service.upload('user-1', {
+      videoId: 'yt-abcdefghijk',
+      content: srt,
+    });
+    expect(uploaded.videoId).toBe('yt-abcdefghijk');
+    expect(upsertVideoForAi).toHaveBeenCalledTimes(1);
+
+    await expect(
+      service.upload('user-1', { videoId: 'missing-video', content: srt }),
+    ).rejects.toMatchObject({ statusCode: 404, code: 'not_found' });
   });
 });

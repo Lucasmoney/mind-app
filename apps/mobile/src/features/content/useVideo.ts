@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Channel } from '@mind/core';
 import { VIDEO_BY_ID } from '@/data/demo/catalog';
-import { isApiConfigured } from '@/services/apiClient';
+import { getIsApiConfigured } from '@/services/apiClient';
 import { fetchChannel } from '@/services/contentApi';
 import { youtubeService, type MindVideo } from '@/services/youtubeService';
-import { resolvePublicVideo } from '@/services/youtubePublic';
+import { findPublicChannel, resolvePublicVideo } from '@/services/youtubePublic';
 import { useContentStore } from '@/state/content';
 import { useVideosStore } from '@/state/videos';
 
@@ -31,7 +31,10 @@ export function useVideo(id?: string): { video?: MindVideo; loading: boolean; er
     setError(undefined);
 
     void (async () => {
-      if (isApiConfigured) {
+      const isBareYoutubeId = /^[A-Za-z0-9_-]{11}$/.test(id);
+      const isYoutubeId = id.startsWith('yt-') || isBareYoutubeId;
+
+      if (getIsApiConfigured()) {
         try {
           const video = await youtubeService.fetchVideoById(id);
           if (!alive) return;
@@ -40,7 +43,7 @@ export function useVideo(id?: string): { video?: MindVideo; loading: boolean; er
           return;
         } catch (caught) {
           if (!alive) return;
-          if (!id.startsWith('yt-')) {
+          if (!isYoutubeId) {
             setError(caught instanceof Error ? caught.message : 'Vídeo indisponível.');
             setLoading(false);
             return;
@@ -48,10 +51,8 @@ export function useVideo(id?: string): { video?: MindVideo; loading: boolean; er
         }
       }
 
-      if (id.startsWith('yt-')) {
-        const publicVideo =
-        (await resolvePublicVideo(id)) ??
-        (/^[A-Za-z0-9_-]{11}$/.test(id) ? await resolvePublicVideo(`yt-${id}`) : null);
+      if (isYoutubeId) {
+        const publicVideo = isBareYoutubeId ? await resolvePublicVideo(`yt-${id}`) : await resolvePublicVideo(id);
         if (!alive) return;
         if (publicVideo) {
           rememberVideos([publicVideo]);
@@ -78,14 +79,19 @@ export function useChannel(id?: string): { channel?: Channel; loading: boolean; 
   const storedChannel = useVideosStore((state) => (id ? state.channels[id] : undefined));
   const legacyCached = useContentStore((state) => (id ? state.channels[id] : undefined));
   const rememberChannel = useVideosStore((state) => state.rememberChannel);
-  const cached = storedChannel ?? legacyCached;
+  const publicChannel = id ? findPublicChannel(id) : undefined;
+  const cached = storedChannel ?? legacyCached ?? publicChannel;
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const fetched = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!id || cached || !isApiConfigured || fetched.current.has(id)) return;
+    if (!id || storedChannel || legacyCached || fetched.current.has(id)) return;
+    if (!getIsApiConfigured()) {
+      if (publicChannel) rememberChannel(publicChannel);
+      return;
+    }
     fetched.current.add(id);
     let alive = true;
     setLoading(true);
@@ -97,13 +103,17 @@ export function useChannel(id?: string): { channel?: Channel; loading: boolean; 
       })
       .catch((caught) => {
         if (!alive) return;
-        setError(caught instanceof Error ? caught.message : 'Canal indisponível.');
+        if (publicChannel) {
+          rememberChannel(publicChannel);
+        } else {
+          setError(caught instanceof Error ? caught.message : 'Canal indisponível.');
+        }
         setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [id, cached, rememberChannel]);
+  }, [id, storedChannel, legacyCached, publicChannel, rememberChannel]);
 
   return { channel: cached, loading, ...(error ? { error } : {}) };
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Video } from '@mind/core';
 import { VIDEOS } from '@/data/demo/catalog';
-import { isApiConfigured } from '@/services/apiClient';
+import { getIsApiConfigured } from '@/services/apiClient';
 import { searchVideos, type SearchVideosResponse, type SetupRequired } from '@/services/contentApi';
 import { searchPublicYoutube } from '@/services/youtubePublic';
 import { useContentStore } from '@/state/content';
@@ -97,7 +97,8 @@ export function useVideoSearch(options: UseVideoSearchOptions = {}): UseVideoSea
         let apiResponse: SearchVideosResponse | null = null;
         let apiError: string | undefined;
 
-        if (isApiConfigured) {
+        const apiConfigured = getIsApiConfigured();
+        if (apiConfigured) {
           try {
             apiResponse = await searchVideos({
               ...(q?.trim() ? { q } : {}),
@@ -169,11 +170,11 @@ export function useVideoSearch(options: UseVideoSearchOptions = {}): UseVideoSea
         if (!append) {
           setItems(demoItems);
           setUsingDemo(true);
-          setSource(isApiConfigured ? 'demo' : 'offline');
+          setSource(apiConfigured ? 'demo' : 'offline');
           setNextPageToken(null);
           setSetupRequired(
             apiResponse?.setupRequired ??
-              (isApiConfigured
+              (apiConfigured
                 ? null
                 : {
                     integration: 'api',

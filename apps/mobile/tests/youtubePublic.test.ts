@@ -68,4 +68,10 @@ describe('public YouTube feed parser', () => {
     expect(publicChannelsMatching('ciencia').some((channel) => channel.id === CHANNEL.id)).toBe(true);
     expect(findPublicChannel(CHANNEL.id)?.id.startsWith('UC')).toBe(true);
   });
+
+  it('normalizes singular documentary categoryId to curated documentaries channels', () => {
+    const selected = selectChannelsForQuery({ categoryId: 'documentary' });
+    expect(selected.length).toBeGreaterThan(0);
+    expect(selected.every((channel) => channel.categoryIds.includes('documentaries'))).toBe(true);
+  });
 });

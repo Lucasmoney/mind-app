@@ -17,9 +17,10 @@ import {
   type Validation,
 } from '@mind/core';
 import { DEFAULT_MODELS, type AiSettings } from '../../config.js';
-import { AppError, notFound, serviceUnavailable, unprocessable, upstreamError } from '../../lib/errors.js';
+import { AppError, serviceUnavailable, unprocessable, upstreamError } from '../../lib/errors.js';
 import { requireOwned } from '../../lib/ownership.js';
 import { startOfUtcDay } from '../../lib/time.js';
+import { resolveOrUpsertVideo } from '../../lib/youtube-video-meta.js';
 import { AI_SETUP_HINT, resolveProviderSettings } from '../../providers/ai/index.js';
 import { AiProviderError, type AiProvider } from '../../providers/ai/types.js';
 import { toCoreMindMap } from '../library/library.service.js';
@@ -52,6 +53,7 @@ import type {
   MindMapBody,
   QuizBody,
   SummaryBody,
+  VideoMeta,
 } from './ai.schemas.js';
 
 export type AiSourceBasis = 'transcript' | 'metadata_only';
@@ -96,6 +98,7 @@ export interface AiServiceDeps {
   repository: AiRepository;
   aiConfig?: AiSettings;
   now?: () => Date;
+  fetchImpl?: typeof fetch;
 }
 
 type ConversationView = NonNullable<Awaited<ReturnType<AiRepository['findConversation']>>>;
@@ -112,10 +115,16 @@ export function createAiService(deps: AiServiceDeps) {
     return deps.provider;
   }
 
-  async function ensureVideo(videoId: string) {
-    const video = await deps.repository.findVideo(videoId);
-    if (!video) throw notFound('Vídeo');
-    return video;
+  function ensureVideo(videoId: string, videoMeta?: VideoMeta) {
+    return resolveOrUpsertVideo({
+      videoId,
+      ...(videoMeta ? { videoMeta } : {}),
+      findVideo: (id) => deps.repository.findVideo(id),
+      ...(typeof deps.repository.upsertVideoForAi === 'function'
+        ? { upsertVideoForAi: (id, meta) => deps.repository.upsertVideoForAi(id, meta) }
+        : {}),
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
   }
 
   function toVideoContext(video: {
@@ -228,8 +237,8 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function summary(userId: string, input: SummaryBody) {
-    const video = await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = await resolveTranscript(userId, video.id, input.transcript);
     const completion = await complete(userId, 'summary', {
       system: SYSTEM_ANALYST,
       prompt: transcript
@@ -253,7 +262,7 @@ export function createAiService(deps: AiServiceDeps) {
     const saved = input.save
       ? await deps.repository.saveSummary({
           userId,
-          videoId: input.videoId,
+          videoId: video.id,
           mode: input.mode,
           content,
           provider: completion.provider,
@@ -265,7 +274,7 @@ export function createAiService(deps: AiServiceDeps) {
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     return {
       id: saved?.id ?? null,
-      videoId: input.videoId,
+      videoId: video.id,
       mode: input.mode,
       content,
       provider: completion.provider,
@@ -279,8 +288,8 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function explain(userId: string, input: ExplainBody) {
-    const video = await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = await resolveTranscript(userId, video.id, input.transcript);
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'explain', {
       system: SYSTEM_TUTOR,
@@ -290,7 +299,7 @@ export function createAiService(deps: AiServiceDeps) {
       maxOutputTokens: 1500,
     });
     return {
-      videoId: input.videoId,
+      videoId: video.id,
       concept: input.concept,
       style: input.style,
       answer: completion.text.trim(),
@@ -301,15 +310,15 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function chat(userId: string, input: ChatBody) {
-    await ensureVideo(input.videoId);
-    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = requireTranscript(await resolveTranscript(userId, video.id, input.transcript));
 
     let conversation: ConversationView | null = input.conversationId
       ? requireOwned(await deps.repository.findConversation(userId, input.conversationId), userId, 'Conversa')
       : null;
     if (!conversation) {
       const created = await deps.repository.createConversation(userId, {
-        videoId: input.videoId,
+        videoId: video.id,
         title: input.question.slice(0, 80),
       });
       conversation = { ...created, messages: [] };
@@ -356,8 +365,8 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function mindMap(userId: string, input: MindMapBody) {
-    const video = await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = await resolveTranscript(userId, video.id, input.transcript);
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'mindmap', {
       system: SYSTEM_ANALYST,
@@ -384,7 +393,7 @@ export function createAiService(deps: AiServiceDeps) {
 
     const row = await deps.repository.createMindMap(userId, {
       title: draft.title,
-      videoId: input.videoId,
+      videoId: video.id,
       edges,
       nodes,
     });
@@ -392,8 +401,8 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function quiz(userId: string, input: QuizBody) {
-    const video = await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = await resolveTranscript(userId, video.id, input.transcript);
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'quiz', {
       system: SYSTEM_ANALYST,
@@ -407,15 +416,15 @@ export function createAiService(deps: AiServiceDeps) {
       : draft.questions.map(({ timestampSeconds: _ignored, ...rest }) => rest);
     const row = await deps.repository.createQuiz(userId, {
       title: draft.title,
-      videoId: input.videoId,
+      videoId: video.id,
       questions,
     });
     return { ...toCoreQuiz(row), ...buildSourceDisclosure(basis) };
   }
 
   async function applyToday(userId: string, input: ApplyTodayBody) {
-    const video = await ensureVideo(input.videoId);
-    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const video = await ensureVideo(input.videoId, input.videoMeta);
+    const transcript = await resolveTranscript(userId, video.id, input.transcript);
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'apply_today', {
       system: SYSTEM_ANALYST,
@@ -423,16 +432,16 @@ export function createAiService(deps: AiServiceDeps) {
       json: true,
       maxOutputTokens: 1200,
     });
-    const plan = parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, input.videoId));
+    const plan = parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, video.id));
     return { ...plan, ...buildSourceDisclosure(basis) };
   }
 
   async function compare(userId: string, input: CompareBody) {
     const transcripts: Transcript[] = [];
     for (const videoId of input.videoIds) {
-      await ensureVideo(videoId);
+      const video = await ensureVideo(videoId);
       const provided = input.transcripts?.find((item) => item.videoId === videoId);
-      transcripts.push(requireTranscript(await resolveTranscript(userId, videoId, provided)));
+      transcripts.push(requireTranscript(await resolveTranscript(userId, video.id, provided)));
     }
     const completion = await complete(userId, 'compare', {
       system: SYSTEM_ANALYST,

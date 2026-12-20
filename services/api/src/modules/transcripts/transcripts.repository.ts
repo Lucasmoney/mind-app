@@ -1,9 +1,17 @@
 import type { PrismaClient } from '@prisma/client';
+import {
+  findVideoByIdOrYoutubeId,
+  upsertVideoRecord,
+  type VideoMeta,
+} from '../../lib/youtube-video-meta.js';
 
 export function createTranscriptRepository(prisma: PrismaClient) {
   return {
     findVideo(id: string) {
-      return prisma.video.findUnique({ where: { id } });
+      return findVideoByIdOrYoutubeId(prisma, id);
+    },
+    upsertVideoForAi(videoId: string, meta: VideoMeta) {
+      return upsertVideoRecord(prisma, videoId, meta);
     },
     upsert(userId: string, videoId: string, data: { segments: object; language?: string }) {
       return prisma.transcript.upsert({

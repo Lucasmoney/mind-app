@@ -20,8 +20,9 @@ import { CATEGORIES, CHANNELS, categoryLabel } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
 import { useContentStore } from '@/state/content';
 import { useVideosStore } from '@/state/videos';
-import { isApiConfigured } from '@/services/apiClient';
+import { getIsApiConfigured } from '@/services/apiClient';
 import { searchChannels } from '@/services/contentApi';
+import { publicChannelsMatching, resolvePublicVideo, searchPublicYoutube } from '@/services/youtubePublic';
 import {
   isQuotaExceededError,
   youtubeService,
@@ -87,6 +88,23 @@ function dedupeVideos(items: MindVideo[]): MindVideo[] {
   });
 }
 
+function extractYoutubeVideoId(input: string): string | null {
+  const trimmed = input.trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  const patterns = [
+    /(?:youtube\.com\/watch\?(?:[^#]*&)?v=)([A-Za-z0-9_-]{11})/,
+    /(?:youtu\.be\/)([A-Za-z0-9_-]{11})/,
+    /(?:youtube\.com\/shorts\/)([A-Za-z0-9_-]{11})/,
+    /(?:youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/,
+    /(?:youtube\.com\/live\/)([A-Za-z0-9_-]{11})/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(trimmed);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
 export default function SearchScreen() {
   const router = useRouter();
   const [query, setQuery] = useState('');
@@ -101,7 +119,7 @@ export default function SearchScreen() {
 
   const [results, setResults] = useState<MindVideo[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | null>(null);
-  const [source, setSource] = useState<'youtube' | 'catalog' | 'demo' | 'unconfigured'>('unconfigured');
+  const [source, setSource] = useState<'youtube' | 'youtube_public' | 'catalog' | 'demo' | 'unconfigured'>('unconfigured');
   const [searchEnabled, setSearchEnabled] = useState(true);
   const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
@@ -132,28 +150,77 @@ export default function SearchScreen() {
     async (pageToken?: string, append = false) => {
       if (!hasSearchCriteria) return;
 
-      if (!isApiConfigured) {
-        setResults([]);
-        setNextPageToken(null);
-        setSource('unconfigured');
-        setSearchEnabled(false);
-        setQuotaExceeded(false);
-        setError(undefined);
-        setSetupRequired({
-          integration: 'api',
-          envVar: 'EXPO_PUBLIC_API_URL',
-          hint: 'Configure EXPO_PUBLIC_API_URL apontando para o backend MIND para pesquisar vídeos reais no YouTube.',
-        });
-        return;
-      }
-
       const seq = ++requestSeq.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
       setError(undefined);
       setQuotaExceeded(false);
 
+      const directYoutubeId = !append && term.length >= 2 ? extractYoutubeVideoId(term) : null;
+      const resolveDirectVideo = async (): Promise<MindVideo | null> => {
+        if (!directYoutubeId) return null;
+        try {
+          return await resolvePublicVideo(`yt-${directYoutubeId}`);
+        } catch {
+          return null;
+        }
+      };
+
+      const loadPublicFallback = async (directVideo: MindVideo | null): Promise<boolean> => {
+        if (append) return false;
+        try {
+          const publicItems = await searchPublicYoutube({
+            ...(term.length >= 2 ? { q: term } : {}),
+            ...(hasCategoryFilter ? { categoryId } : {}),
+            order,
+            limit: 16,
+          });
+          if (seq !== requestSeq.current) return true;
+          const combined = directVideo ? dedupeVideos([directVideo, ...publicItems]) : publicItems;
+          if (combined.length > 0) {
+            rememberVideos(combined);
+            setResults(combined);
+            setSource('youtube_public');
+            setSearchEnabled(true);
+            setSetupRequired(null);
+            setNextPageToken(null);
+            return true;
+          }
+        } catch {
+          if (seq !== requestSeq.current) return true;
+          if (directVideo) {
+            rememberVideos([directVideo]);
+            setResults([directVideo]);
+            setSource('youtube_public');
+            setSearchEnabled(true);
+            setSetupRequired(null);
+            setNextPageToken(null);
+            return true;
+          }
+        }
+        return false;
+      };
+
       try {
+        const directVideoPromise = resolveDirectVideo();
+
+        if (!getIsApiConfigured()) {
+          const directVideo = await directVideoPromise;
+          if (seq !== requestSeq.current) return;
+          if (await loadPublicFallback(directVideo)) return;
+          if (seq !== requestSeq.current) return;
+          setResults([]);
+          setNextPageToken(null);
+          setSource('unconfigured');
+          setSearchEnabled(true);
+          setSetupRequired({
+            integration: 'api',
+            envVar: 'EXPO_PUBLIC_API_URL',
+            hint: 'Configure EXPO_PUBLIC_API_URL apontando para o backend MIND para pesquisar todo o YouTube.',
+          });
+          return;
+        }
+
         const response = await youtubeService.searchVideos({
           ...(term.length >= 2 ? { q: term } : {}),
           ...(hasCategoryFilter ? { categoryId } : {}),
@@ -163,26 +230,49 @@ export default function SearchScreen() {
           ...(pageToken ? { pageToken } : {}),
           limit: 12,
         });
+        const directVideo = await directVideoPromise;
 
+        if (seq !== requestSeq.current) return;
+
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+
+        if ((response.source === 'youtube' || response.source === 'catalog') && response.searchEnabled) {
+          const merged = directVideo ? dedupeVideos([directVideo, ...response.items]) : response.items;
+          rememberVideos(merged);
+          setResults((prev) => (append ? dedupeVideos([...prev, ...merged]) : merged));
+          setSource(response.source);
+          setSearchEnabled(response.searchEnabled);
+          setSetupRequired(response.setupRequired);
+          setNextPageToken(response.nextPageToken);
+          return;
+        }
+
+        if (await loadPublicFallback(directVideo)) return;
         if (seq !== requestSeq.current) return;
 
         setSource(response.source);
         setSearchEnabled(response.searchEnabled);
         setSetupRequired(response.setupRequired);
-        setQuotaExceeded(Boolean(response.quotaExceeded));
         setNextPageToken(response.nextPageToken);
-
-        if (response.source === 'youtube' || response.source === 'catalog') {
-          rememberVideos(response.items);
-          setResults((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
-        } else {
-          // When server has no YOUTUBE_API_KEY, do not fake YouTube search results.
-          setResults(append ? results : []);
-        }
+        if (!append) setResults([]);
       } catch (caught) {
         if (seq !== requestSeq.current) return;
-        if (isQuotaExceededError(caught)) {
-          setQuotaExceeded(true);
+        const directVideo = await resolveDirectVideo();
+        if (seq !== requestSeq.current) return;
+        const quota = isQuotaExceededError(caught);
+        if (quota) setQuotaExceeded(true);
+
+        if (await loadPublicFallback(directVideo)) {
+          if (quota) {
+            setError(
+              'Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária; o restante do MIND continua funcionando.',
+            );
+          }
+          return;
+        }
+        if (seq !== requestSeq.current) return;
+
+        if (quota) {
           setError(
             'Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária; o restante do MIND continua funcionando.',
           );
@@ -200,7 +290,7 @@ export default function SearchScreen() {
         }
       }
     },
-    [hasSearchCriteria, term, hasCategoryFilter, categoryId, order, duration, publishedAfter, rememberVideos, results],
+    [hasSearchCriteria, term, hasCategoryFilter, categoryId, order, duration, publishedAfter, rememberVideos],
   );
 
   useEffect(() => {
@@ -227,8 +317,16 @@ export default function SearchScreen() {
       setChannelsLoading(false);
       return;
     }
-    if (!isApiConfigured) {
-      setChannels([]);
+
+    const fallbackPublicChannels = () => {
+      const publicChannels = publicChannelsMatching(term, 8);
+      publicChannels.forEach(rememberChannel);
+      setChannels(publicChannels);
+    };
+
+    if (!getIsApiConfigured()) {
+      fallbackPublicChannels();
+      setChannelsLoading(false);
       return;
     }
 
@@ -238,11 +336,15 @@ export default function SearchScreen() {
       searchChannels(term)
         .then((response) => {
           if (!alive) return;
-          response.items.forEach(rememberChannel);
-          setChannels(response.items);
+          if (response.items.length > 0) {
+            response.items.forEach(rememberChannel);
+            setChannels(response.items);
+          } else {
+            fallbackPublicChannels();
+          }
         })
         .catch(() => {
-          if (alive) setChannels([]);
+          if (alive) fallbackPublicChannels();
         })
         .finally(() => {
           if (alive) setChannelsLoading(false);
@@ -357,10 +459,15 @@ export default function SearchScreen() {
         </View>
       ) : null}
 
-      {!quotaExceeded && (!isApiConfigured || setupRequired || !searchEnabled) && hasSearchCriteria ? (
+      {!quotaExceeded &&
+      hasSearchCriteria &&
+      source !== 'youtube' &&
+      source !== 'catalog' &&
+      !(source === 'youtube_public' && results.length > 0) &&
+      (!getIsApiConfigured() || setupRequired || !searchEnabled) ? (
         <View style={{ marginTop: 16 }}>
           <Notice
-            title={!isApiConfigured ? 'API do MIND não configurada' : 'Chave do YouTube ausente no servidor'}
+            title={!getIsApiConfigured() ? 'API do MIND não configurada' : 'Chave do YouTube ausente no servidor'}
             body={
               setupRequired
                 ? `${setupRequired.hint} Variável: ${setupRequired.envVar}.`
@@ -378,11 +485,10 @@ export default function SearchScreen() {
 
       {!hasSearchCriteria ? (
         <View style={{ marginTop: 28, gap: 22 }}>
-          {!isApiConfigured ? (
-            <Notice
-              title="Backend não configurado"
-              body="Defina EXPO_PUBLIC_API_URL para habilitar a pesquisa oficial na YouTube Data API."
-            />
+          {!getIsApiConfigured() ? (
+            <Text variant="caption" color={colors.textMuted}>
+              Buscando nos canais curados via feeds públicos do YouTube ou cole qualquer link/ID do YouTube.
+            </Text>
           ) : null}
 
           {recentSearches.length > 0 ? (
@@ -452,7 +558,11 @@ export default function SearchScreen() {
               <SectionHeader
                 title="Vídeos"
                 subtitle={`${videos.length}${nextPageToken ? '+' : ''} resultados${
-                  source === 'youtube' ? ' oficiais do YouTube' : ' do catálogo'
+                  source === 'youtube'
+                    ? ' oficiais do YouTube'
+                    : source === 'youtube_public'
+                      ? ' reais do YouTube'
+                      : ' do catálogo'
                 }`}
               />
               <View style={{ marginTop: 6 }}>

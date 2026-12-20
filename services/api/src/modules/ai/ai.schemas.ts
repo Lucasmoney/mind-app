@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { videoMetaSchema, type VideoMeta } from '../../lib/youtube-video-meta.js';
+
+export { videoMetaSchema, type VideoMeta };
 
 const videoId = z.string().min(1).max(100);
 
@@ -20,6 +23,7 @@ export const summaryBodySchema = z.object({
   videoId,
   mode: z.enum(['short', 'detailed', 'beginner', 'deep']).default('short'),
   transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
   save: z.boolean().default(true),
 });
 
@@ -30,6 +34,7 @@ export const explainBodySchema = z.object({
     .enum(['simple', 'examples', 'analogy', 'how_it_works', 'compare', 'step_by_step'])
     .default('simple'),
   transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
 });
 
 export const chatBodySchema = z.object({
@@ -37,11 +42,24 @@ export const chatBodySchema = z.object({
   question: z.string().trim().min(1, 'Escreva a pergunta.').max(2000),
   conversationId: z.string().min(1).max(100).optional(),
   transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
 });
 
-export const mindMapBodySchema = z.object({ videoId, transcript: inlineTranscriptSchema.optional() });
-export const quizBodySchema = z.object({ videoId, transcript: inlineTranscriptSchema.optional() });
-export const applyTodayBodySchema = z.object({ videoId, transcript: inlineTranscriptSchema.optional() });
+export const mindMapBodySchema = z.object({
+  videoId,
+  transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
+});
+export const quizBodySchema = z.object({
+  videoId,
+  transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
+});
+export const applyTodayBodySchema = z.object({
+  videoId,
+  transcript: inlineTranscriptSchema.optional(),
+  videoMeta: videoMetaSchema.optional(),
+});
 
 export const compareBodySchema = z.object({
   videoIds: z.array(videoId).min(2, 'Compare pelo menos dois vídeos.').max(4),

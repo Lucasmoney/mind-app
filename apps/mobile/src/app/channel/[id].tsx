@@ -20,7 +20,7 @@ import { CHANNELS, VIDEOS } from '@/data/demo/catalog';
 import { useProfileStore } from '@/state/profile';
 import { useLibraryStore } from '@/state/library';
 import { useVideosStore } from '@/state/videos';
-import { isApiConfigured } from '@/services/apiClient';
+import { getIsApiConfigured } from '@/services/apiClient';
 import {
   isQuotaExceededError,
   youtubeService,
@@ -29,7 +29,7 @@ import {
   type YoutubeSetupRequired,
 } from '@/services/youtubeService';
 import { formatCompact } from '@/lib/format';
-import { findPublicChannel } from '@/services/youtubePublic';
+import { findPublicChannel, searchPublicYoutube } from '@/services/youtubePublic';
 
 const ORDERS: { id: VideoOrder; label: string }[] = [
   { id: 'date', label: 'Recentes' },
@@ -63,7 +63,7 @@ export default function ChannelScreen() {
   const [channelData, setChannelData] = useState<Channel | undefined>(undefined);
   const [videos, setVideos] = useState<MindVideo[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | null>(null);
-  const [source, setSource] = useState<'youtube' | 'catalog' | 'demo' | 'offline'>('offline');
+  const [source, setSource] = useState<'youtube' | 'youtube_public' | 'catalog' | 'demo' | 'offline'>('offline');
   const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -82,7 +82,47 @@ export default function ChannelScreen() {
       if (!id) return;
 
       const trimmedQ = query.trim();
-      if (!isApiConfigured) {
+      const seq = ++requestSeq.current;
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      setError(undefined);
+      setQuotaExceeded(false);
+
+      const loadPublicFallback = async (): Promise<boolean> => {
+        if (append) return false;
+        try {
+          const publicItems = await searchPublicYoutube({
+            channelId: id,
+            ...(trimmedQ ? { q: trimmedQ } : {}),
+            order,
+            limit: 16,
+          });
+          if (seq !== requestSeq.current) return true;
+          if (publicItems.length > 0) {
+            const pubChannel =
+              findPublicChannel(id) ?? {
+                id,
+                name: publicItems[0]!.channelName,
+                handle: '',
+                description: '',
+                avatarSeed: publicItems[0]!.channelName,
+              };
+            rememberChannel(pubChannel);
+            rememberVideos(publicItems);
+            setChannelData(pubChannel);
+            setVideos(publicItems);
+            setNextPageToken(null);
+            setSource('youtube_public');
+            setSetupRequired(null);
+            return true;
+          }
+        } catch {
+          // Network/RSS failure falls through to demo fallback.
+        }
+        return false;
+      };
+
+      const applyDemoFallback = () => {
         const demoChannel = CHANNELS.find((item) => item.id === id) ?? findPublicChannel(id);
         const demoVideos = VIDEOS.filter((video) => {
           if (video.channelId !== id) return false;
@@ -92,22 +132,22 @@ export default function ChannelScreen() {
         setChannelData(demoChannel);
         setVideos(demoVideos);
         setNextPageToken(null);
-        setSource('offline');
-        setSetupRequired({
-          integration: 'api',
-          envVar: 'EXPO_PUBLIC_API_URL',
-          hint: 'Configure EXPO_PUBLIC_API_URL para carregar canal e vídeos reais do YouTube.',
-        });
-        return;
-      }
-
-      const seq = ++requestSeq.current;
-      if (append) setLoadingMore(true);
-      else setLoading(true);
-      setError(undefined);
-      setQuotaExceeded(false);
+      };
 
       try {
+        if (!getIsApiConfigured()) {
+          if (await loadPublicFallback()) return;
+          if (seq !== requestSeq.current) return;
+          applyDemoFallback();
+          setSource('offline');
+          setSetupRequired({
+            integration: 'api',
+            envVar: 'EXPO_PUBLIC_API_URL',
+            hint: 'Configure EXPO_PUBLIC_API_URL para carregar canal e vídeos reais do YouTube.',
+          });
+          return;
+        }
+
         const response = await youtubeService.fetchChannelVideos(id, {
           ...(trimmedQ ? { q: trimmedQ } : {}),
           order,
@@ -116,22 +156,52 @@ export default function ChannelScreen() {
         });
         if (seq !== requestSeq.current) return;
 
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+
+        if (response.source !== 'demo' && (response.searchEnabled || response.items.length > 0)) {
+          setChannelData(response.channel);
+          rememberChannel(response.channel);
+          rememberVideos(response.items);
+          setVideos((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
+          setNextPageToken(response.nextPageToken);
+          setSource(response.source);
+          setSetupRequired(response.setupRequired);
+          return;
+        }
+
+        if (await loadPublicFallback()) return;
+        if (seq !== requestSeq.current) return;
+
         setChannelData(response.channel);
         rememberChannel(response.channel);
-        rememberVideos(response.items);
-        setVideos((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
         setNextPageToken(response.nextPageToken);
         setSource(response.source);
         setSetupRequired(response.setupRequired);
-        setQuotaExceeded(Boolean(response.quotaExceeded));
+        if (response.items.length > 0) {
+          rememberVideos(response.items);
+          setVideos((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
+        } else if (!append) {
+          applyDemoFallback();
+        }
       } catch (caught) {
         if (seq !== requestSeq.current) return;
-        if (isQuotaExceededError(caught)) {
-          setQuotaExceeded(true);
+        const quota = isQuotaExceededError(caught);
+        if (quota) setQuotaExceeded(true);
+
+        if (await loadPublicFallback()) {
+          if (quota) {
+            setError('Cota diária da YouTube Data API esgotada. Tente novamente após a renovação diária.');
+          }
+          return;
+        }
+        if (seq !== requestSeq.current) return;
+
+        if (quota) {
           setError('Cota diária da YouTube Data API esgotada. Tente novamente após a renovação diária.');
         } else {
           setError(caught instanceof Error ? caught.message : 'Canal indisponível.');
         }
+        if (!append) applyDemoFallback();
       } finally {
         if (seq === requestSeq.current) {
           setLoading(false);
@@ -234,7 +304,7 @@ export default function ChannelScreen() {
         </View>
       ) : null}
 
-      {!quotaExceeded && setupRequired && source !== 'youtube' && source !== 'catalog' ? (
+      {!quotaExceeded && setupRequired && source !== 'youtube' && source !== 'youtube_public' && source !== 'catalog' ? (
         <View style={{ marginTop: 14 }}>
           <Notice
             title="YouTube não conectado"

@@ -1,10 +1,19 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { QuizQuestion } from '@mind/core';
+import {
+  findVideoByIdOrYoutubeId,
+  upsertVideoRecord,
+  type VideoMeta,
+} from '../../lib/youtube-video-meta.js';
 
 export function createAiRepository(prisma: PrismaClient) {
   return {
     findVideo(id: string) {
-      return prisma.video.findUnique({ where: { id } });
+      return findVideoByIdOrYoutubeId(prisma, id);
+    },
+
+    upsertVideoForAi(videoId: string, meta: VideoMeta) {
+      return upsertVideoRecord(prisma, videoId, meta);
     },
 
     findTranscript(userId: string, videoId: string) {
