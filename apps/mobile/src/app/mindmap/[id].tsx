@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, Share, useWindowDimensions, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Plus, Share2, Trash2 } from 'lucide-react-native';
+import { ArrowLeft, Maximize2, Plus, Share2, Trash2 } from 'lucide-react-native';
 import { colors, radius } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { MindMapCanvas } from '@/components/content/MindMapCanvas';
+import { MindMapFullscreenModal } from '@/components/content/MindMapFullscreenModal';
 import { useLibraryStore } from '@/state/library';
 import { uid } from '@/lib/format';
 
@@ -25,6 +26,8 @@ export default function MindMapScreen() {
 
   const [label, setLabel] = useState('');
   const [parentId, setParentId] = useState<string | undefined>(undefined);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
 
   if (!map) {
     return (
@@ -35,8 +38,16 @@ export default function MindMapScreen() {
     );
   }
 
-  const canvasWidth = Math.max(width - 40, 620);
-  const effectiveParent = parentId ?? map.nodes[0]?.id;
+  const canvasWidth = Math.max(280, Math.min(width - 40, 560));
+  const effectiveParent =
+    (parentId && map.nodes.some((n) => n.id === parentId) ? parentId : undefined) ?? map.nodes[0]?.id;
+
+  const handleSelectCanvasNode = (nodeId: string | null) => {
+    setSelectedNodeId(nodeId);
+    if (nodeId) {
+      setParentId(nodeId);
+    }
+  };
 
   const addNode = () => {
     if (!label.trim()) return;
@@ -49,10 +60,13 @@ export default function MindMapScreen() {
       ],
     });
     setLabel('');
+    setSelectedNodeId(node.id);
   };
 
   const removeNode = (nodeId: string) => {
     if (map.nodes.length <= 1) return;
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    if (parentId === nodeId) setParentId(undefined);
     updateMindMap(map.id, {
       nodes: map.nodes.filter((node) => node.id !== nodeId),
       edges: map.edges.filter((edge) => edge.from !== nodeId && edge.to !== nodeId),
@@ -64,9 +78,14 @@ export default function MindMapScreen() {
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <IconButton accessibilityLabel="Voltar" icon={<ArrowLeft size={21} color={colors.text} strokeWidth={1.5} />} onPress={() => router.back()} />
         <View style={{ flex: 1 }}>
-          <Text variant="caption" color={colors.textMuted}>Mapa mental</Text>
+          <Text variant="caption" color={colors.textMuted}>Mapa mental · {map.nodes.length} ideias</Text>
           <Text variant="small" numberOfLines={1}>{map.title}</Text>
         </View>
+        <IconButton
+          accessibilityLabel="Expandir mapa"
+          icon={<Maximize2 size={18} color={colors.textSecondary} strokeWidth={1.5} />}
+          onPress={() => setFullscreenOpen(true)}
+        />
         <IconButton
           accessibilityLabel="Compartilhar mapa"
           icon={<Share2 size={18} color={colors.textSecondary} strokeWidth={1.5} />}
@@ -102,13 +121,30 @@ export default function MindMapScreen() {
         containerStyle={{ marginTop: 14 }}
       />
 
-      <View style={{ marginTop: 14, borderWidth: 1, borderColor: colors.line, borderRadius: radius.md, overflow: 'hidden' }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <MindMapCanvas nodes={map.nodes} edges={map.edges} width={canvasWidth} height={420} />
-        </ScrollView>
+      <View
+        style={{
+          marginTop: 14,
+          borderWidth: 1,
+          borderColor: '#262626',
+          borderRadius: radius.md,
+          overflow: 'hidden',
+          backgroundColor: '#080808',
+          alignSelf: 'center',
+        }}
+      >
+        <MindMapCanvas
+          nodes={map.nodes}
+          edges={map.edges}
+          width={canvasWidth}
+          height={430}
+          interactive
+          selectedNodeId={selectedNodeId}
+          onSelectNode={handleSelectCanvasNode}
+          onExpandFullscreen={() => setFullscreenOpen(true)}
+        />
       </View>
-      <Text variant="caption" color={colors.textMuted} style={{ marginTop: 6 }}>
-        Arraste para o lado para navegar. Toque em um nó da lista para gerenciar.
+      <Text variant="caption" color={colors.textMuted} style={{ marginTop: 8 }}>
+        Arraste para mover, faça pinça para zoom e toque em um nó para inspecionar ou adicionar ramificações.
       </Text>
 
       <View style={{ marginTop: 20, gap: 10 }}>
@@ -116,7 +152,15 @@ export default function MindMapScreen() {
         <Field value={label} onChangeText={setLabel} placeholder="Nova ideia" maxLength={60} onSubmitEditing={addNode} returnKeyType="done" />
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
           {map.nodes.map((node) => (
-            <Chip key={node.id} label={node.label.slice(0, 22)} selected={effectiveParent === node.id} onPress={() => setParentId(node.id)} />
+            <Chip
+              key={node.id}
+              label={node.label.slice(0, 22)}
+              selected={effectiveParent === node.id}
+              onPress={() => {
+                setParentId(node.id);
+                setSelectedNodeId(node.id);
+              }}
+            />
           ))}
         </ScrollView>
         <Button label="Adicionar" size="sm" variant="secondary" icon={<Plus size={13} color={colors.text} />} onPress={addNode} disabled={!label.trim()} />
@@ -124,15 +168,51 @@ export default function MindMapScreen() {
 
       <View style={{ marginTop: 22, gap: 8 }}>
         <Text variant="micro" color={colors.textMuted}>NÓS ({map.nodes.length})</Text>
-        {map.nodes.map((node) => (
-          <View key={node.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.line }}>
-            <Text variant="small" style={{ flex: 1 }} numberOfLines={1}>{node.label}</Text>
-            <Pressable onPress={() => removeNode(node.id)} hitSlop={8} accessibilityLabel={`Remover ${node.label}`}>
-              <Trash2 size={13} color={colors.textMuted} strokeWidth={1.5} />
+        {map.nodes.map((node) => {
+          const isSelected = selectedNodeId === node.id;
+          return (
+            <Pressable
+              key={node.id}
+              onPress={() => handleSelectCanvasNode(node.id)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                paddingVertical: 9,
+                paddingHorizontal: 6,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.line,
+                backgroundColor: isSelected ? '#111111' : 'transparent',
+                borderRadius: 6,
+              }}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text variant="small" color={isSelected ? '#FFFFFF' : colors.textSecondary} numberOfLines={1}>
+                  {node.label}
+                </Text>
+                {node.note ? (
+                  <Text variant="caption" color={colors.textMuted} numberOfLines={2}>
+                    {node.note}
+                  </Text>
+                ) : null}
+              </View>
+              <Pressable onPress={() => removeNode(node.id)} hitSlop={8} accessibilityLabel={`Remover ${node.label}`}>
+                <Trash2 size={13} color={colors.textMuted} strokeWidth={1.5} />
+              </Pressable>
             </Pressable>
-          </View>
-        ))}
+          );
+        })}
       </View>
+
+      <MindMapFullscreenModal
+        visible={fullscreenOpen}
+        title={map.title || 'Mapa mental'}
+        nodes={map.nodes}
+        edges={map.edges}
+        selectedNodeId={selectedNodeId}
+        onSelectNode={handleSelectCanvasNode}
+        onClose={() => setFullscreenOpen(false)}
+      />
     </Screen>
   );
 }

@@ -51,18 +51,23 @@ describe('AI contracts', () => {
     expect(ok.value.timestamps).toEqual([{ seconds: 65, label: 'exemplo' }]);
   });
 
-  it('validates and normalizes a mind map, deriving edges from parents', () => {
+  it('validates and normalizes a mind map, deriving edges from parents and preserving notes', () => {
+    const longNote = 'A'.repeat(260);
     const result = parseMindMapDraft({
       title: 'Mapa',
       nodes: [
-        { id: 'root', label: 'Raiz' },
-        { label: 'Filho', parentId: 'root' },
+        { id: 'root', label: 'Raiz', note: '  Resumo central do vídeo.  ' },
+        { label: 'Filho', parentId: 'root', note: '   ' },
+        { id: 'n2', label: 'Detalhe', parentId: 'root', note: longNote },
       ],
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.nodes).toHaveLength(2);
-    expect(result.value.edges).toHaveLength(1);
+    expect(result.value.nodes).toHaveLength(3);
+    expect(result.value.nodes[0]?.note).toBe('Resumo central do vídeo.');
+    expect(result.value.nodes[1]?.note).toBeUndefined();
+    expect(result.value.nodes[2]?.note).toHaveLength(220);
+    expect(result.value.edges).toHaveLength(2);
     expect(result.value.edges[0]?.from).toBe('root');
     expect(parseMindMapDraft({ nodes: [{ id: 'a', label: 'A', parentId: 'missing' }] }).ok).toBe(false);
     expect(parseMindMapDraft({ nodes: [] }).ok).toBe(false);

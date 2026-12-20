@@ -59,6 +59,8 @@ export interface AiSuccess<T> {
   notice: string;
   grounding: AiSourceBasis;
   sourceBasis: AiSourceBasis;
+  provider?: string;
+  model?: string;
 }
 
 export type AiOutcome<T> = AiSuccess<T> | { ok: false; error: AiFailure };
@@ -147,8 +149,10 @@ async function canUseApi(): Promise<boolean> {
   return Boolean(token);
 }
 
-async function callApi<T>(path: string, body: unknown): Promise<T> {
-  return apiRequest<T>(path, { method: 'POST', body: JSON.stringify(body) });
+async function callApi<T>(path: string, body: unknown, requireAuth = true): Promise<T> {
+  const token = await getAccessToken();
+  const useAuth = requireAuth ? true : Boolean(token);
+  return apiRequest<T>(path, { method: 'POST', body: JSON.stringify(body), auth: useAuth });
 }
 
 function buildVideoMeta(context?: AiVideoContext) {
@@ -179,14 +183,46 @@ function localSuccess<T>(value: T, basis: AiSourceBasis): AiSuccess<T> {
   };
 }
 
-function apiSuccess<T>(value: T, basis: AiSourceBasis): AiSuccess<T> {
+function formatProviderName(provider?: string, model?: string): string {
+  if (provider === 'openai') return 'OpenAI';
+  if (provider === 'anthropic') return 'Anthropic';
+  if (provider === 'gemini' || (!provider && model?.toLowerCase().includes('gemini'))) return 'Gemini';
+  if (provider && provider.trim()) return provider.trim();
+  return 'Gemini';
+}
+
+function apiSuccess<T>(
+  value: T,
+  basis: AiSourceBasis,
+  meta?: { provider?: string; model?: string },
+): AiSuccess<T> {
+  const provider = meta?.provider?.trim() || undefined;
+  const model = meta?.model?.trim() || undefined;
+  const providerName = formatProviderName(provider, model);
+  const modelSuffix = model ? ` (${model})` : '';
+  const notice =
+    basis === 'metadata_only'
+      ? `Gerado com ${providerName}${modelSuffix} · análise limitada aos metadados.`
+      : `Gerado com ${providerName}${modelSuffix} a partir da transcrição.`;
+
   return {
     ok: true,
     value,
     mode: 'api',
     grounding: basis,
     sourceBasis: basis,
-    notice: basis === 'metadata_only' ? METADATA_LIMITATION_WARNING : API_TRANSCRIPT_NOTICE,
+    notice,
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
+function extractModelMeta(raw: { provider?: unknown; model?: unknown }): { provider?: string; model?: string } {
+  const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : undefined;
+  const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : undefined;
+  return {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
   };
 }
 
@@ -226,22 +262,32 @@ export async function aiSummary(
 ): Promise<AiOutcome<SummaryContent>> {
   const usable = transcriptIsUsable(transcript);
   const resolvedId = transcript?.videoId ?? videoId ?? video?.id;
-  if (!usable && !video && (!resolvedId || !(await canUseApi()))) return unavailable();
+  if (!usable && !video && (!resolvedId || !getIsApiConfigured())) return unavailable();
 
-  if (resolvedId && (await canUseApi())) {
+  if (resolvedId && getIsApiConfigured()) {
     try {
       const videoMeta = buildVideoMeta(video);
-      const raw = await callApi<{ content?: unknown; grounding?: string; sourceBasis?: string }>('/v1/ai/summary', {
-        videoId: resolvedId,
-        mode,
-        ...(usable ? { transcript } : {}),
-        ...(videoMeta ? { videoMeta } : {}),
-      });
+      const raw = await callApi<{
+        content?: unknown;
+        grounding?: string;
+        sourceBasis?: string;
+        provider?: string;
+        model?: string;
+      }>(
+        '/v1/ai/summary',
+        {
+          videoId: resolvedId,
+          mode,
+          ...(usable ? { transcript } : {}),
+          ...(videoMeta ? { videoMeta } : {}),
+        },
+        false,
+      );
       const parsed = parseSummaryContent(raw.content);
       if (!parsed.ok) {
         return { ok: false, error: aiFailure('invalid_model_output', 'O Mind AI devolveu um resumo inválido.', true) };
       }
-      return apiSuccess(parsed.value, extractBasis(raw, usable));
+      return apiSuccess(parsed.value, extractBasis(raw, usable), extractModelMeta(raw));
     } catch (error) {
       if (!shouldFallbackToLocal(error)) return { ok: false, error: apiFailure(error) };
     }
@@ -259,21 +305,49 @@ export async function aiMindMap(
 ): Promise<AiOutcome<MindMapDraft>> {
   const usable = transcriptIsUsable(transcript);
   const resolvedId = transcript?.videoId ?? videoId ?? video?.id;
-  if (!usable && !video && (!resolvedId || !(await canUseApi()))) return unavailable();
+  if (!usable && !video && (!resolvedId || !getIsApiConfigured())) return unavailable();
 
-  if (resolvedId && (await canUseApi())) {
+  if (resolvedId && getIsApiConfigured()) {
     try {
       const videoMeta = buildVideoMeta(video);
-      const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/mindmap', {
-        videoId: resolvedId,
-        ...(usable ? { transcript } : {}),
-        ...(videoMeta ? { videoMeta } : {}),
-      });
+      const raw = await callApi<{
+        nodes?: unknown;
+        sourceBasis?: string;
+        grounding?: string;
+        provider?: string;
+        model?: string;
+      }>(
+        '/v1/ai/mindmap',
+        {
+          videoId: resolvedId,
+          ...(usable ? { transcript } : {}),
+          ...(videoMeta ? { videoMeta } : {}),
+        },
+        false,
+      );
       const parsed = parseMindMapDraft(raw);
       if (!parsed.ok) {
         return { ok: false, error: aiFailure('invalid_model_output', 'Mapa mental inválido.', true) };
       }
-      return apiSuccess(parsed.value, extractBasis(raw, usable));
+      const noteById = new Map<string, string>();
+      if (Array.isArray(raw.nodes)) {
+        for (const item of raw.nodes) {
+          if (item && typeof item === 'object') {
+            const rec = item as { id?: unknown; note?: unknown };
+            const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+            const note = typeof rec.note === 'string' ? rec.note.trim() : '';
+            if (id && note) noteById.set(id, note);
+          }
+        }
+      }
+      const enrichedDraft: MindMapDraft = {
+        ...parsed.value,
+        nodes: parsed.value.nodes.map((node) => {
+          const note = noteById.get(node.id);
+          return note ? ({ ...node, note } as MindMapDraft['nodes'][number]) : node;
+        }),
+      };
+      return apiSuccess(enrichedDraft, extractBasis(raw, usable), extractModelMeta(raw));
     } catch (error) {
       if (!shouldFallbackToLocal(error)) return { ok: false, error: apiFailure(error) };
     }
@@ -291,19 +365,23 @@ export async function aiQuiz(
 ): Promise<AiOutcome<QuizDraft>> {
   const usable = transcriptIsUsable(transcript);
   const resolvedId = transcript?.videoId ?? videoId ?? video?.id;
-  if (!usable && !video && (!resolvedId || !(await canUseApi()))) return unavailable();
+  if (!usable && !video && (!resolvedId || !getIsApiConfigured())) return unavailable();
 
-  if (resolvedId && (await canUseApi())) {
+  if (resolvedId && getIsApiConfigured()) {
     try {
       const videoMeta = buildVideoMeta(video);
-      const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/quiz', {
-        videoId: resolvedId,
-        ...(usable ? { transcript } : {}),
-        ...(videoMeta ? { videoMeta } : {}),
-      });
+      const raw = await callApi<{ sourceBasis?: string; grounding?: string; provider?: string; model?: string }>(
+        '/v1/ai/quiz',
+        {
+          videoId: resolvedId,
+          ...(usable ? { transcript } : {}),
+          ...(videoMeta ? { videoMeta } : {}),
+        },
+        false,
+      );
       const parsed = parseQuizDraft(raw);
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Quiz inválido.', true) };
-      return apiSuccess(parsed.value, extractBasis(raw, usable));
+      return apiSuccess(parsed.value, extractBasis(raw, usable), extractModelMeta(raw));
     } catch (error) {
       if (!shouldFallbackToLocal(error)) return { ok: false, error: apiFailure(error) };
     }
@@ -321,21 +399,25 @@ export async function aiApplyToday(
 ): Promise<AiOutcome<ApplyTodayPlan>> {
   const usable = transcriptIsUsable(transcript);
   const resolvedId = transcript?.videoId ?? videoId ?? video?.id;
-  if (!usable && !video && (!resolvedId || !(await canUseApi()))) return unavailable();
+  if (!usable && !video && (!resolvedId || !getIsApiConfigured())) return unavailable();
 
-  if (resolvedId && (await canUseApi())) {
+  if (resolvedId && getIsApiConfigured()) {
     try {
       const videoMeta = buildVideoMeta(video);
-      const raw = await callApi<{ sourceBasis?: string; grounding?: string }>('/v1/ai/apply-today', {
-        videoId: resolvedId,
-        ...(usable ? { transcript } : {}),
-        ...(videoMeta ? { videoMeta } : {}),
-      });
+      const raw = await callApi<{ sourceBasis?: string; grounding?: string; provider?: string; model?: string }>(
+        '/v1/ai/apply-today',
+        {
+          videoId: resolvedId,
+          ...(usable ? { transcript } : {}),
+          ...(videoMeta ? { videoMeta } : {}),
+        },
+        false,
+      );
       const parsed = parseApplyTodayPlan(raw, resolvedId);
       if (!parsed.ok) {
         return { ok: false, error: aiFailure('invalid_model_output', 'Plano de aplicação inválido.', true) };
       }
-      return apiSuccess(parsed.value, extractBasis(raw, usable));
+      return apiSuccess(parsed.value, extractBasis(raw, usable), extractModelMeta(raw));
     } catch (error) {
       if (!shouldFallbackToLocal(error)) return { ok: false, error: apiFailure(error) };
     }
@@ -392,21 +474,25 @@ export async function aiExplain(
 ): Promise<AiOutcome<ChatAnswer>> {
   const usable = transcriptIsUsable(transcript);
   const resolvedId = transcript?.videoId ?? videoId ?? video?.id;
-  if (!usable && !video && (!resolvedId || !(await canUseApi()))) return unavailable();
+  if (!usable && !video && (!resolvedId || !getIsApiConfigured())) return unavailable();
 
-  if (resolvedId && (await canUseApi())) {
+  if (resolvedId && getIsApiConfigured()) {
     try {
       const videoMeta = buildVideoMeta(video);
-      const raw = await callApi<{ answer?: string; sourceBasis?: string }>('/v1/ai/explain', {
-        videoId: resolvedId,
-        concept,
-        style,
-        ...(usable ? { transcript } : {}),
-        ...(videoMeta ? { videoMeta } : {}),
-      });
+      const raw = await callApi<{ answer?: string; sourceBasis?: string; provider?: string; model?: string }>(
+        '/v1/ai/explain',
+        {
+          videoId: resolvedId,
+          concept,
+          style,
+          ...(usable ? { transcript } : {}),
+          ...(videoMeta ? { videoMeta } : {}),
+        },
+        false,
+      );
       const parsed = parseChatAnswer({ answer: raw.answer ?? '', references: [] });
       if (!parsed.ok) return { ok: false, error: aiFailure('invalid_model_output', 'Explicação inválida.', true) };
-      return apiSuccess(parsed.value, extractBasis(raw, usable));
+      return apiSuccess(parsed.value, extractBasis(raw, usable), extractModelMeta(raw));
     } catch (error) {
       if (!shouldFallbackToLocal(error)) return { ok: false, error: apiFailure(error) };
     }

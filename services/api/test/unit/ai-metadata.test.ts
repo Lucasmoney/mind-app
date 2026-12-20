@@ -99,7 +99,14 @@ function fakeAiRepository(overrides: Partial<AiRepository> = {}): AiRepository {
       title: data.title,
       source: 'ai',
       edges: data.edges,
-      nodes: data.nodes.map((n, index) => ({ ...n, note: null, x: null, y: null, mindMapId: 'mm-1', position: index })),
+      nodes: data.nodes.map((n, index) => ({
+        ...n,
+        note: n.note ?? null,
+        x: null,
+        y: null,
+        mindMapId: 'mm-1',
+        position: index,
+      })),
       createdAt: new Date(),
       updatedAt: new Date(),
     })),
@@ -241,15 +248,80 @@ describe('ai service metadata fallback, disclosure and providers status', () => 
     const map = await service.mindMap('user-1', { videoId: 'vid-1' });
     expect(map.sourceBasis).toBe('metadata_only');
     expect(map.limitedAnalysis).toBe(true);
+    expect(map.provider).toBe('gemini');
+    expect(map.model).toBe('gemini-2.5-flash');
 
     const quiz = await service.quiz('user-1', { videoId: 'vid-1' });
     expect(quiz.sourceBasis).toBe('metadata_only');
     expect(quiz.limitedAnalysis).toBe(true);
+    expect(quiz.provider).toBe('gemini');
+    expect(quiz.model).toBe('gemini-2.5-flash');
     expect(quiz.questions[0]?.timestampSeconds).toBeUndefined();
 
     const apply = await service.applyToday('user-1', { videoId: 'vid-1' });
     expect(apply.sourceBasis).toBe('metadata_only');
     expect(apply.limitedAnalysis).toBe(true);
+    expect(apply.provider).toBe('gemini');
+    expect(apply.model).toBe('gemini-2.5-flash');
+  });
+
+  it('supports anonymous calls (empty userId) without DB user writes while preserving notes and metadata', async () => {
+    const repo = fakeAiRepository();
+    const provider: AiProvider = {
+      id: 'gemini',
+      model: 'gemini-3-flash-preview',
+      complete: vi.fn(async () => ({
+        text: JSON.stringify({
+          centralIdea: 'Tese central',
+          overview: 'Síntese estruturada.',
+          keyPoints: ['Ponto A'],
+          concepts: ['Conceito 1'],
+          arguments: ['Argumento 1'],
+          examples: ['Exemplo 1'],
+          conclusion: 'Conclusão prática.',
+          timestamps: [{ seconds: 5, label: 'Início' }],
+          title: 'Mapa Estoico',
+          nodes: [
+            { id: 'root', label: 'Estoicismo', note: 'Visão central sobre controle.' },
+            { id: 'n1', label: 'Dicotomia', parentId: 'root', note: 'Separar o que depende de nós.' },
+          ],
+          headline: 'Ações práticas para hoje',
+          suggestions: [{ title: 'Listar preocupações', detail: '**Passo a passo:**\n1. Anote', minutes: 10 }],
+        }),
+        inputTokens: 80,
+        outputTokens: 60,
+        provider: 'gemini' as const,
+        model: 'gemini-3-flash-preview',
+      })),
+    };
+    const service = createAiService({ provider, repository: repo });
+
+    const sum = await service.summary('', {
+      videoId: 'vid-1',
+      mode: 'detailed',
+      save: true,
+      transcript: { segments: [{ startSeconds: 0, endSeconds: 10, text: 'Foque no que está sob seu controle.' }] },
+    });
+    expect(sum.id).toBeNull();
+    expect(sum.provider).toBe('gemini');
+    expect(sum.model).toBe('gemini-3-flash-preview');
+    expect(sum.sourceBasis).toBe('transcript');
+
+    const map = await service.mindMap('', { videoId: 'vid-1' });
+    expect(map.id).toBeTruthy();
+    expect(map.provider).toBe('gemini');
+    expect(map.model).toBe('gemini-3-flash-preview');
+    expect(map.nodes[0]?.note).toBe('Visão central sobre controle.');
+    expect(map.nodes[1]?.note).toBe('Separar o que depende de nós.');
+
+    const apply = await service.applyToday('', { videoId: 'vid-1' });
+    expect(apply.provider).toBe('gemini');
+    expect(apply.model).toBe('gemini-3-flash-preview');
+
+    expect(repo.findTranscript).not.toHaveBeenCalled();
+    expect(repo.saveSummary).not.toHaveBeenCalled();
+    expect(repo.createMindMap).not.toHaveBeenCalled();
+    expect(repo.saveUsage).not.toHaveBeenCalled();
   });
 
   it('providersStatus returns configured providers, models, and usage with zero keys exposed', async () => {

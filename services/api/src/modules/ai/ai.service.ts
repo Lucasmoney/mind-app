@@ -12,6 +12,7 @@ import {
   type CompareResult,
   type MindMapDraft,
   type QuizDraft,
+  type QuizQuestion,
   type SummaryContent,
   type Transcript,
   type Validation,
@@ -158,6 +159,7 @@ export function createAiService(deps: AiServiceDeps) {
       }
       return transcript;
     }
+    if (!userId) return null;
     const stored = await deps.repository.findTranscript(userId, videoId);
     if (stored) {
       const transcript = toCoreTranscript(stored);
@@ -189,26 +191,30 @@ export function createAiService(deps: AiServiceDeps) {
     const provider = ensureProvider();
     try {
       const completion = await provider.complete(request);
-      await deps.repository.saveUsage({
-        userId,
-        task,
-        provider: completion.provider,
-        model: completion.model,
-        inputTokens: completion.inputTokens,
-        outputTokens: completion.outputTokens,
-        status: 'ok',
-      });
-      return completion;
-    } catch (error) {
-      if (error instanceof AiProviderError) {
+      if (userId) {
         await deps.repository.saveUsage({
           userId,
           task,
-          provider: provider.id,
-          model: provider.model,
-          status: error.statusCode === 429 ? 'rate_limited' : 'error',
-          errorCode: String(error.statusCode),
+          provider: completion.provider,
+          model: completion.model,
+          inputTokens: completion.inputTokens,
+          outputTokens: completion.outputTokens,
+          status: 'ok',
         });
+      }
+      return completion;
+    } catch (error) {
+      if (error instanceof AiProviderError) {
+        if (userId) {
+          await deps.repository.saveUsage({
+            userId,
+            task,
+            provider: provider.id,
+            model: provider.model,
+            status: error.statusCode === 429 ? 'rate_limited' : 'error',
+            errorCode: String(error.statusCode),
+          });
+        }
         if (error.statusCode === 429) {
           throw new AppError(
             429,
@@ -245,7 +251,7 @@ export function createAiService(deps: AiServiceDeps) {
         ? summaryPrompt(input.mode, transcript)
         : summaryMetadataPrompt(input.mode, toVideoContext(video)),
       json: true,
-      maxOutputTokens: 3000,
+      maxOutputTokens: 3200,
     });
     let content = parseModelJson<SummaryContent>(completion.text, parseSummaryContent);
     if (!transcript) {
@@ -259,18 +265,19 @@ export function createAiService(deps: AiServiceDeps) {
           : `Análise limitada ao título e à descrição. ${content.overview}`,
       };
     }
-    const saved = input.save
-      ? await deps.repository.saveSummary({
-          userId,
-          videoId: video.id,
-          mode: input.mode,
-          content,
-          provider: completion.provider,
-          model: completion.model,
-          basedOnTranscript: Boolean(transcript),
-          transcriptSource: transcript?.source ?? 'unavailable',
-        })
-      : null;
+    const saved =
+      userId && input.save
+        ? await deps.repository.saveSummary({
+            userId,
+            videoId: video.id,
+            mode: input.mode,
+            content,
+            provider: completion.provider,
+            model: completion.model,
+            basedOnTranscript: Boolean(transcript),
+            transcriptSource: transcript?.source ?? 'unavailable',
+          })
+        : null;
     const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     return {
       id: saved?.id ?? null,
@@ -296,7 +303,7 @@ export function createAiService(deps: AiServiceDeps) {
       prompt: transcript
         ? explainPrompt(input.concept, input.style, transcript)
         : explainMetadataPrompt(input.concept, input.style, toVideoContext(video)),
-      maxOutputTokens: 1500,
+      maxOutputTokens: 2200,
     });
     return {
       videoId: video.id,
@@ -372,7 +379,7 @@ export function createAiService(deps: AiServiceDeps) {
       system: SYSTEM_ANALYST,
       prompt: transcript ? mindMapPrompt(transcript) : mindMapMetadataPrompt(toVideoContext(video)),
       json: true,
-      maxOutputTokens: 2000,
+      maxOutputTokens: 3000,
     });
     const draft = parseModelJson<MindMapDraft>(completion.text, parseMindMapDraft);
 
@@ -382,6 +389,7 @@ export function createAiService(deps: AiServiceDeps) {
     const nodes = draft.nodes.map((node) => ({
       id: idMap.get(node.id)!,
       label: node.label,
+      ...(node.note ? { note: node.note } : {}),
       ...(node.parentId && idMap.has(node.parentId) ? { parentId: idMap.get(node.parentId)! } : {}),
     }));
     const edges = draft.edges.map((edge) => ({
@@ -391,13 +399,35 @@ export function createAiService(deps: AiServiceDeps) {
       ...(edge.label ? { label: edge.label } : {}),
     }));
 
-    const row = await deps.repository.createMindMap(userId, {
-      title: draft.title,
+    if (userId) {
+      const row = await deps.repository.createMindMap(userId, {
+        title: draft.title,
+        videoId: video.id,
+        edges,
+        nodes,
+      });
+      return {
+        ...toCoreMindMap(row),
+        provider: completion.provider,
+        model: completion.model,
+        ...buildSourceDisclosure(basis),
+      };
+    }
+
+    const timestamp = now().toISOString();
+    return {
+      id: randomUUID(),
       videoId: video.id,
-      edges,
+      title: draft.title,
       nodes,
-    });
-    return { ...toCoreMindMap(row), ...buildSourceDisclosure(basis) };
+      edges,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      source: 'ai' as const,
+      provider: completion.provider,
+      model: completion.model,
+      ...buildSourceDisclosure(basis),
+    };
   }
 
   async function quiz(userId: string, input: QuizBody) {
@@ -408,18 +438,37 @@ export function createAiService(deps: AiServiceDeps) {
       system: SYSTEM_ANALYST,
       prompt: transcript ? quizPrompt(transcript) : quizMetadataPrompt(toVideoContext(video)),
       json: true,
-      maxOutputTokens: 2500,
+      maxOutputTokens: 2800,
     });
     const draft = parseModelJson<QuizDraft>(completion.text, parseQuizDraft);
-    const questions = transcript
+    const questions: QuizQuestion[] = transcript
       ? draft.questions
       : draft.questions.map(({ timestampSeconds: _ignored, ...rest }) => rest);
-    const row = await deps.repository.createQuiz(userId, {
-      title: draft.title,
+    if (userId) {
+      const row = await deps.repository.createQuiz(userId, {
+        title: draft.title,
+        videoId: video.id,
+        questions,
+      });
+      return {
+        ...toCoreQuiz(row),
+        provider: completion.provider,
+        model: completion.model,
+        ...buildSourceDisclosure(basis),
+      };
+    }
+
+    return {
+      id: randomUUID(),
       videoId: video.id,
+      title: draft.title,
       questions,
-    });
-    return { ...toCoreQuiz(row), ...buildSourceDisclosure(basis) };
+      createdAt: now().toISOString(),
+      source: 'ai' as const,
+      provider: completion.provider,
+      model: completion.model,
+      ...buildSourceDisclosure(basis),
+    };
   }
 
   async function applyToday(userId: string, input: ApplyTodayBody) {
@@ -430,10 +479,15 @@ export function createAiService(deps: AiServiceDeps) {
       system: SYSTEM_ANALYST,
       prompt: transcript ? applyTodayPrompt(transcript) : applyTodayMetadataPrompt(toVideoContext(video)),
       json: true,
-      maxOutputTokens: 1200,
+      maxOutputTokens: 2500,
     });
     const plan = parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, video.id));
-    return { ...plan, ...buildSourceDisclosure(basis) };
+    return {
+      ...plan,
+      provider: completion.provider,
+      model: completion.model,
+      ...buildSourceDisclosure(basis),
+    };
   }
 
   async function compare(userId: string, input: CompareBody) {

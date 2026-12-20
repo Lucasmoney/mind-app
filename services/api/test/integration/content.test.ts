@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { buildApp } from '../../src/app.js';
+import { loadConfig } from '../../src/config.js';
 import {
   closeTestContext,
   createTestContext,
@@ -193,5 +195,92 @@ describeWithDatabase('estados não configurados (integração)', () => {
     const response = await ctx.app.inject({ method: 'GET', url: '/health' });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ status: 'ok', db: 'up' });
+  });
+
+  it('permite /v1/ai/summary e /v1/ai/mindmap sem login via optionalAuthenticate sem erro de FK', async () => {
+    const video = await createVideoFixture(ctx.prisma);
+    const databaseUrl = process.env.TEST_DATABASE_URL!;
+    const config = loadConfig({
+      DATABASE_URL: databaseUrl,
+      JWT_ACCESS_SECRET: 'test-secret-that-is-long-enough-for-validation',
+      NODE_ENV: 'test',
+      AI_PROVIDER: 'gemini',
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_MODEL: 'gemini-3-flash-preview',
+    });
+
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        centralIdea: 'Ideia central anônima',
+                        overview: 'Síntese conceitual.',
+                        keyPoints: ['Ponto 1'],
+                        concepts: ['Conceito 1'],
+                        arguments: ['Argumento 1'],
+                        examples: ['Exemplo 1'],
+                        conclusion: 'Fechamento.',
+                        timestamps: [],
+                        title: 'Mapa Anônimo',
+                        nodes: [
+                          { id: 'root', label: 'Tema Central', note: 'Nota do nó raiz.' },
+                          { id: 'n1', label: 'Pilar Um', parentId: 'root', note: 'Nota do pilar.' },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 30 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const anonApp = await buildApp({ config, prisma: ctx.prisma, logger: false });
+    await anonApp.ready();
+    try {
+      const sumRes = await anonApp.inject({
+        method: 'POST',
+        url: '/v1/ai/summary',
+        payload: { videoId: video.id, mode: 'detailed', save: true },
+      });
+      expect(sumRes.statusCode).toBe(200);
+      const sumBody = sumRes.json();
+      expect(sumBody.id).toBeNull();
+      expect(sumBody.provider).toBe('gemini');
+      expect(sumBody.model).toBe('gemini-3-flash-preview');
+
+      const mapRes = await anonApp.inject({
+        method: 'POST',
+        url: '/v1/ai/mindmap',
+        payload: { videoId: video.id },
+      });
+      expect(mapRes.statusCode).toBe(200);
+      const mapBody = mapRes.json();
+      expect(mapBody.provider).toBe('gemini');
+      expect(mapBody.model).toBe('gemini-3-flash-preview');
+      expect(mapBody.nodes[0].note).toBe('Nota do nó raiz.');
+
+      const chatRes = await anonApp.inject({
+        method: 'POST',
+        url: '/v1/ai/chat',
+        payload: { videoId: video.id, question: 'Oi?' },
+      });
+      expect(chatRes.statusCode).toBe(401);
+    } finally {
+      vi.stubGlobal('fetch', originalFetch);
+      await anonApp.close();
+    }
   });
 });

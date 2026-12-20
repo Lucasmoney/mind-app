@@ -143,6 +143,7 @@ export interface ApplyTodayPlan {
 export interface MindMapDraftNode {
   id: string;
   label: string;
+  note?: string;
   parentId?: string;
 }
 
@@ -233,7 +234,9 @@ export function parseMindMapDraft(value: unknown): Validation<MindMapDraft> {
     if (ids.has(id)) id = `${id}-${index + 1}`;
     ids.add(id);
     const parentId = asString(item.parentId).trim();
-    nodes.push({ id, label, ...(parentId ? { parentId } : {}) });
+    const rawNote = asString(item.note).trim();
+    const note = rawNote.length > 220 ? rawNote.slice(0, 220).trim() : rawNote;
+    nodes.push({ id, label, ...(note ? { note } : {}), ...(parentId ? { parentId } : {}) });
   });
   if (nodes.length === 0) return { ok: false, error: 'Mapa mental sem nós.' };
   for (const node of nodes) {

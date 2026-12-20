@@ -64,7 +64,7 @@ export function createAiRepository(prisma: PrismaClient) {
       title: string;
       videoId?: string;
       edges: object;
-      nodes: { id: string; label: string; parentId?: string }[];
+      nodes: { id: string; label: string; note?: string; parentId?: string }[];
     }) {
       return prisma.mindMap.create({
         data: {
@@ -77,6 +77,7 @@ export function createAiRepository(prisma: PrismaClient) {
             create: data.nodes.map((node, index) => ({
               id: node.id,
               label: node.label,
+              ...(node.note ? { note: node.note } : {}),
               ...(node.parentId ? { parentId: node.parentId } : {}),
               position: index,
             })),

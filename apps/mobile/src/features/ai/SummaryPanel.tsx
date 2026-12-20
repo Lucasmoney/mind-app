@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { AiFailure, SummaryContent, SummaryMode, Transcript } from '@mind/core';
 import { formatTimestamp } from '@mind/core';
-import { colors } from '@/design/tokens';
+import { colors, fonts } from '@/design/tokens';
 import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { Text } from '@/components/ui/Text';
 import { aiSummary, type AiSuccess, type AiVideoContext } from './service';
 import { AiErrorNotice, PanelSection } from './AiErrorNotice';
+import { AiModelBadge } from './AiModelBadge';
 import { SUMMARY_MODE_LABELS, summaryAsText } from './copy';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
@@ -18,11 +19,49 @@ const MODES: SummaryMode[] = ['short', 'detailed', 'beginner', 'deep'];
 
 function Bullets({ items }: { items: string[] }) {
   return (
-    <View style={{ gap: 7 }}>
+    <View style={{ gap: 8 }}>
       {items.map((item, index) => (
         <View key={`${index}-${item.slice(0, 12)}`} style={{ flexDirection: 'row', gap: 8 }}>
           <Text variant="small" color={colors.textMuted}>•</Text>
-          <Text variant="small" style={{ flex: 1 }}>{item}</Text>
+          <Text variant="small" color="#D4D4D4" style={{ flex: 1, lineHeight: 20 }}>{item}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function NumberedPoints({ items }: { items: string[] }) {
+  return (
+    <View style={{ gap: 10 }}>
+      {items.map((item, index) => (
+        <View
+          key={`${index}-${item.slice(0, 12)}`}
+          style={{
+            flexDirection: 'row',
+            gap: 12,
+            alignItems: 'flex-start',
+            backgroundColor: '#0E0E0E',
+            borderWidth: 1,
+            borderColor: '#1E1E1E',
+            borderRadius: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+          }}
+        >
+          <Text
+            style={{
+              fontFamily: fonts.medium,
+              fontSize: 11,
+              lineHeight: 20,
+              color: '#7A7A7A',
+              minWidth: 20,
+            }}
+          >
+            {String(index + 1).padStart(2, '0')}
+          </Text>
+          <Text variant="small" color="#D4D4D4" style={{ flex: 1, lineHeight: 20 }}>
+            {item}
+          </Text>
         </View>
       ))}
     </View>
@@ -31,9 +70,9 @@ function Bullets({ items }: { items: string[] }) {
 
 function LocalBadge({ notice }: { notice: string }) {
   return (
-    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginTop: 10 }}>
+    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
       <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: colors.textMuted, marginTop: 6 }} />
-      <Text variant="caption" color={colors.textMuted} style={{ flex: 1 }}>
+      <Text variant="caption" color={colors.textMuted} style={{ flex: 1, lineHeight: 18 }}>
         {notice}
       </Text>
     </View>
@@ -89,8 +128,8 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
       mode,
       content: result.value,
       createdAt: new Date().toISOString(),
-      provider: result.mode === 'api' ? 'mind-ai' : 'local-extractive',
-      model: result.mode === 'api' ? 'server-configured' : 'extractive-v1',
+      provider: result.provider ?? (result.mode === 'api' ? 'mind-ai' : 'local-extractive'),
+      model: result.model ?? (result.mode === 'api' ? 'server-configured' : 'extractive-v1'),
       basedOnTranscript: Boolean(transcript),
       transcriptSource: transcript?.source ?? 'unavailable',
     });
@@ -118,6 +157,14 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
     }
   };
 
+  const overviewParagraphs = result
+    ? result.value.overview
+        .replace(/\r\n/g, '\n')
+        .split(/\n{2,}|\n/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
   return (
     <View style={{ gap: 16 }}>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -132,21 +179,37 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
 
       {result ? (
         <View style={{ gap: 20, marginTop: 4 }}>
-          {result.mode === 'local_extractive' || result.grounding === 'metadata_only' ? (
-            <LocalBadge notice={result.notice} />
-          ) : null}
+          <View style={{ gap: 8 }}>
+            <AiModelBadge
+              mode={result.mode}
+              provider={result.provider}
+              model={result.model}
+              offlineLabel="Modo local · conecte o servidor em Configurações"
+            />
+            {result.mode === 'local_extractive' || result.grounding === 'metadata_only' ? (
+              <LocalBadge notice={result.notice} />
+            ) : null}
+          </View>
 
           <PanelSection title="Ideia central">
-            <Text variant="subheading">{result.value.centralIdea}</Text>
+            <Text variant="subheading" color="#FFFFFF" style={{ lineHeight: 24 }}>
+              {result.value.centralIdea}
+            </Text>
           </PanelSection>
 
           <PanelSection title="Resumo">
-            <Text variant="small" color={colors.textSecondary}>{result.value.overview}</Text>
+            <View style={{ gap: 10 }}>
+              {overviewParagraphs.map((paragraph, index) => (
+                <Text key={`overview-${index}`} variant="small" color="#D4D4D4" style={{ lineHeight: 21 }}>
+                  {paragraph}
+                </Text>
+              ))}
+            </View>
           </PanelSection>
 
           {result.value.keyPoints.length ? (
             <PanelSection title="Pontos-chave">
-              <Bullets items={result.value.keyPoints} />
+              <NumberedPoints items={result.value.keyPoints} />
             </PanelSection>
           ) : null}
 
@@ -154,8 +217,18 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
             <PanelSection title="Conceitos">
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {result.value.concepts.map((concept) => (
-                  <View key={concept} style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
-                    <Text variant="caption" color={colors.textSecondary}>{concept}</Text>
+                  <View
+                    key={concept}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#262626',
+                      backgroundColor: '#111111',
+                      borderRadius: 999,
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Text variant="caption" color="#D4D4D4">{concept}</Text>
                   </View>
                 ))}
               </View>
@@ -176,7 +249,9 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
 
           {result.value.conclusion ? (
             <PanelSection title="Conclusão">
-              <Text variant="small" color={colors.textSecondary}>{result.value.conclusion}</Text>
+              <Text variant="small" color="#D4D4D4" style={{ lineHeight: 21 }}>
+                {result.value.conclusion}
+              </Text>
             </PanelSection>
           ) : null}
 
@@ -185,8 +260,8 @@ export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }
               <View style={{ gap: 8 }}>
                 {result.value.timestamps.map((timestamp) => (
                   <View key={`${timestamp.seconds}-${timestamp.label}`} style={{ flexDirection: 'row', gap: 10 }}>
-                    <Text variant="caption" color={colors.textSecondary} style={{ width: 40 }}>{formatTimestamp(timestamp.seconds)}</Text>
-                    <Text variant="caption" color={colors.textMuted} style={{ flex: 1 }}>{timestamp.label}</Text>
+                    <Text variant="caption" color={colors.textSecondary} style={{ width: 42 }}>{formatTimestamp(timestamp.seconds)}</Text>
+                    <Text variant="caption" color="#B3B3B3" style={{ flex: 1, lineHeight: 18 }}>{timestamp.label}</Text>
                   </View>
                 ))}
               </View>

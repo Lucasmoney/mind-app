@@ -32,16 +32,33 @@ function jsonShape(shape: string): string {
 }
 
 const SUMMARY_MODE_INSTRUCTION: Record<SummaryMode, string> = {
-  short: 'Faça um resumo curto: ideia central, visão geral breve e os 3 a 5 pontos principais.',
-  detailed: 'Faça um resumo detalhado: cubra argumentos, exemplos e conclusão, com timestamps.',
-  beginner: 'Explique para quem nunca teve contato com o tema: linguagem simples, defina termos e use exemplos do próprio vídeo.',
-  deep: 'Faça uma análise profunda: teses, argumentos, evidências, contradições internas e o que o autor deixa de fora.',
+  short:
+    'Faça um resumo curto, denso e incisivo: capture a tese central em 1–2 frases diretas, sintetize a visão geral com clareza e entregue os insights essenciais sem enchimento.',
+  detailed:
+    'Faça um resumo detalhado e estruturado: desenvolva uma síntese completa da narrativa, conecte argumentos e evidências, destaque exemplos concretos e amarre com timestamps precisos.',
+  beginner:
+    'Explique para quem nunca teve contato com o tema: mantenha profundidade conceitual com linguagem acessível, defina cada termo técnico de forma clara e ancore nos exemplos do próprio conteúdo.',
+  deep:
+    'Faça uma análise profunda e crítica: disseque teses, cadeias de raciocínio, pressupostos, nuances, eventuais tensões ou limites da abordagem e implicações práticas.',
 };
+
+const SUMMARY_STRUCTURE_GUIDE = [
+  'Estrutura obrigatória de cada campo:',
+  '- centralIdea: tese principal em 1–2 frases diretas capturando o valor central.',
+  '- overview: síntese estruturada em 2–3 parágrafos claros (separados por \\n\\n).',
+  '- keyPoints: 6 a 8 insights substantivos e específicos (com citação mm:ss quando houver transcrição).',
+  '- concepts: 5 a 8 conceitos, termos ou frameworks essenciais.',
+  '- arguments: 3 a 5 argumentos ou cadeias de raciocínio centrais.',
+  '- examples: 2 a 4 exemplos, casos ou ilustrações concretas.',
+  '- conclusion: fechamento prático e memorável.',
+].join('\n');
 
 export function summaryPrompt(mode: SummaryMode, transcript: Transcript): string {
   return [
     GROUNDING_RULES,
     SUMMARY_MODE_INSTRUCTION[mode],
+    SUMMARY_STRUCTURE_GUIDE,
+    '- timestamps: 4 a 8 momentos-chave da transcrição com {"seconds": number, "label": string}.',
     jsonShape(
       '{"centralIdea": string, "overview": string, "keyPoints": string[], "concepts": string[], "arguments": string[], "examples": string[], "conclusion": string, "timestamps": [{"seconds": number, "label": string}]}',
     ),
@@ -73,9 +90,11 @@ export function summaryMetadataPrompt(mode: SummaryMode, video: VideoContext): s
   return [
     GROUNDING_RULES,
     'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
-    'Não afirme o que o vídeo mostra, não invente argumentos, exemplos ou momentos, e NÃO cite timestamps.',
-    'A visão geral deve começar dizendo que a análise é limitada ao título e à descrição.',
+    'Não afirme o que o vídeo mostra, não invente argumentos, exemplos ou momentos específicos do vídeo, e NÃO cite timestamps.',
+    'A visão geral deve começar dizendo exatamente: "Análise limitada ao título e à descrição." e desenvolver uma síntese conceitual rica em 2–3 parágrafos a partir dos tópicos declarados.',
     SUMMARY_MODE_INSTRUCTION[mode],
+    SUMMARY_STRUCTURE_GUIDE,
+    '- timestamps: sempre [] (array vazio, pois não há transcrição).',
     jsonShape(
       '{"centralIdea": string, "overview": string, "keyPoints": string[], "concepts": string[], "arguments": string[], "examples": string[], "conclusion": string, "timestamps": []}',
     ),
@@ -94,13 +113,22 @@ export function explainMetadataPrompt(concept: string, style: string, video: Vid
   ].join('\n\n');
 }
 
+const MINDMAP_STRUCTURE_GUIDE = [
+  'Construa um mapa mental bem desenvolvido e visualmente equilibrado com **12 a 18 nós distribuídos em 3 níveis**:',
+  '- Nível 1 — Raiz (`id: "root"`): tópico central nítido (máx. 44 caracteres, sem `parentId`).',
+  '- Nível 2 — 4 a 5 pilares primários (`n1`..`n5`, `parentId: "root"`): ideias principais, mecanismos ou capítulos (2 a 5 palavras cada).',
+  '- Nível 3 — 2 a 3 nós filhos concretos por pilar (`n1-a`, `n1-b`, ...): conceitos específicos, exemplos, contrastes ou aprendizados práticos (3 a 7 palavras cada; nunca palavras soltas ou vagas).',
+  '- Campo opcional `"note"` em CADA nó: 1 frase explicativa concisa (até 200 caracteres) fundamentada no conteúdo, para que tocar no nó revele profundidade real.',
+  'Use ids curtos e estáveis (`"root"`, `"n1"`, `"n1-a"`...). Todo nó, exceto `"root"`, deve ter `parentId` apontando para um id existente.',
+].join('\n');
+
 export function mindMapMetadataPrompt(video: VideoContext): string {
   return [
     GROUNDING_RULES,
     'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
-    'Monte um mapa mental preliminar baseado apenas nos temas declarados no título e na descrição, sem inventar momentos do vídeo.',
-    jsonShape('{"title": string, "nodes": [{"id": string, "label": string, "parentId"?: string}]}'),
-    'Use ids curtos e estáveis (ex.: "root", "n1", "n1-a"). Todo nó, exceto a raiz, deve ter parentId apontando para um nó existente.',
+    'Nunca invente timestamps nem afirme ter assistido ao vídeo; derive pilares conceituais ricos e honestos a partir do tema e dos tópicos declarados nos metadados.',
+    MINDMAP_STRUCTURE_GUIDE,
+    jsonShape('{"title": string, "nodes": [{"id": string, "label": string, "parentId"?: string, "note"?: string}]}'),
     `Metadados do vídeo:\n${videoContextBlock(video)}`,
   ].join('\n\n');
 }
@@ -117,11 +145,22 @@ export function quizMetadataPrompt(video: VideoContext): string {
   ].join('\n\n');
 }
 
+const APPLY_TODAY_GUIDE = [
+  'Gere **4 a 5 micro-ações concretas e de alta alavancagem** para a pessoa executar HOJE (entre 5 e 25 minutos cada, zero conselho genérico).',
+  '- headline: 1 frase direta e motivadora com o tema prático do plano.',
+  '- suggestions: cada item deve conter:',
+  '  - title: título curto começando com verbo de ação.',
+  '  - detail: formatado com clareza contendo "**Passo a passo:**" (2 a 3 passos objetivos) e "**Resultado esperado:**" (o que muda ainda hoje).',
+  '  - minutes: duração realista entre 5 e 25 minutos.',
+  '  - categoryId: identificador curto de categoria do tema (ex.: "productivity", "philosophy", "tech", "finance", "health", "learning").',
+].join('\n');
+
 export function applyTodayMetadataPrompt(video: VideoContext): string {
   return [
     GROUNDING_RULES,
     'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
-    'Sugira de 2 a 4 ações pequenas e práticas para HOJE com base apenas no tema declarado nos metadados, deixando claro no headline que a análise se limita ao título e à descrição.',
+    'Deixe claro no headline que o plano foi derivado apenas do título e da descrição, sem acesso ao vídeo completo, mantendo as ações práticas focadas no tema declarado.',
+    APPLY_TODAY_GUIDE,
     jsonShape(
       '{"headline": string, "suggestions": [{"title": string, "detail": string, "minutes": number, "categoryId"?: string}]}',
     ),
@@ -167,11 +206,11 @@ export function chatPrompt(
 export function mindMapPrompt(transcript: Transcript): string {
   return [
     GROUNDING_RULES,
-    'Monte um mapa mental radial da ideia central do vídeo: um nó raiz com o tema, e ramos para os conceitos principais e subconceitos.',
+    'Monte um mapa mental radial completo a partir da transcrição do vídeo.',
+    MINDMAP_STRUCTURE_GUIDE,
     jsonShape(
-      '{"title": string, "nodes": [{"id": string, "label": string, "parentId"?: string}]}',
+      '{"title": string, "nodes": [{"id": string, "label": string, "parentId"?: string, "note"?: string}]}',
     ),
-    'Use ids curtos e estáveis (ex.: "root", "n1", "n1-a"). Todo nó, exceto a raiz, deve ter parentId apontando para um nó existente.',
     `Transcrição do vídeo:\n${transcriptBlock(transcript)}`,
   ].join('\n\n');
 }
@@ -190,7 +229,8 @@ export function quizPrompt(transcript: Transcript): string {
 export function applyTodayPrompt(transcript: Transcript): string {
   return [
     GROUNDING_RULES,
-    'Sugira de 3 a 5 ações pequenas e concretas que a pessoa pode fazer HOJE com o que o vídeo ensina. Cada sugestão leva menos de 30 minutos e usa apenas ideias presentes na transcrição.',
+    'Transforme os aprendizados reais da transcrição em ações executáveis ainda hoje, usando apenas ideias presentes no vídeo.',
+    APPLY_TODAY_GUIDE,
     jsonShape(
       '{"headline": string, "suggestions": [{"title": string, "detail": string, "minutes": number, "categoryId"?: string}]}',
     ),
