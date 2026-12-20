@@ -6,35 +6,44 @@ import { colors } from '@/design/tokens';
 import { Button } from '@/components/ui/Button';
 import { Text } from '@/components/ui/Text';
 import { MindMapCanvas } from '@/components/content/MindMapCanvas';
-import { aiMindMap } from './service';
+import { aiMindMap, type AiVideoContext } from './service';
 import { AiErrorNotice } from './AiErrorNotice';
+import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
 import { uid } from '@/lib/format';
 
 interface Props {
   videoId: string;
-  transcript: Transcript;
+  categoryId?: string;
+  transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function MindMapPanel({ videoId, transcript }: Props) {
+export function MindMapPanel({ videoId, categoryId, transcript, video }: Props) {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const [draft, setDraft] = useState<MindMapDraft | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const addMindMap = useLibraryStore((state) => state.addMindMap);
+  const award = useEconomyStore((state) => state.award);
   const showToast = useUiStore((state) => state.showToast);
 
   const generate = async () => {
     setLoading(true);
     setError(null);
     setSavedId(null);
-    const outcome = await aiMindMap(transcript);
+    const outcome = await aiMindMap(transcript, videoId, video);
     setLoading(false);
-    if (outcome.ok) setDraft(outcome.value);
-    else setError(outcome.error);
+    if (outcome.ok) {
+      setDraft(outcome.value);
+      setNotice(outcome.grounding === 'metadata_only' || outcome.mode === 'local_extractive' ? outcome.notice : null);
+    } else {
+      setError(outcome.error);
+    }
   };
 
   const save = () => {
@@ -47,7 +56,16 @@ export function MindMapPanel({ videoId, transcript }: Props) {
       source: 'ai',
     });
     setSavedId(map.id);
-    showToast('Mapa mental salvo.');
+    const reward = award({
+      activity: 'mindmap',
+      contentId: map.id,
+      ...(categoryId ? { categoryId } : {}),
+    });
+    if (reward.ok && reward.granted) {
+      showToast(`Mapa salvo: +${reward.granted.xp} XP · +${reward.granted.coins} moedas`, 'reward');
+    } else {
+      showToast('Mapa mental salvo.');
+    }
   };
 
   const createManual = () => {
@@ -66,9 +84,14 @@ export function MindMapPanel({ videoId, transcript }: Props) {
   return (
     <View style={{ gap: 16 }}>
       <Text variant="small" color={colors.textMuted}>
-        Um mapa conecta ideias. Ele não substitui o vídeo: mostra o que você já consegue relacionar.
+        {transcript
+          ? 'Um mapa conecta ideias. Ele não substitui o vídeo: mostra o que você já consegue relacionar.'
+          : 'Sem transcrição, o mapa preliminar usa apenas os conceitos declarados no título e na descrição.'}
       </Text>
       <Button label={loading ? 'Gerando…' : draft ? 'Gerar novamente' : 'Gerar mapa mental'} onPress={() => void generate()} disabled={loading} />
+      {notice ? (
+        <Text variant="caption" color={colors.textMuted}>{notice}</Text>
+      ) : null}
       {error ? <AiErrorNotice error={error} /> : null}
 
       {draft ? (

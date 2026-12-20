@@ -6,7 +6,7 @@ import { Check, Clock } from 'lucide-react-native';
 import { colors } from '@/design/tokens';
 import { Button } from '@/components/ui/Button';
 import { Text } from '@/components/ui/Text';
-import { aiApplyToday } from './service';
+import { aiApplyToday, type AiVideoContext } from './service';
 import { AiErrorNotice } from './AiErrorNotice';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
@@ -15,26 +15,33 @@ import { useUiStore } from '@/state/ui';
 interface Props {
   videoId: string;
   categoryId?: string;
-  transcript: Transcript;
+  transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function ApplyPanel({ videoId, categoryId, transcript }: Props) {
+export function ApplyPanel({ videoId, categoryId, transcript, video }: Props) {
   const router = useRouter();
   const [plan, setPlan] = useState<ApplyTodayPlan | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
   const [created, setCreated] = useState<string[]>([]);
   const createMission = useEconomyStore((state) => state.createMissionFromSuggestion);
+  const award = useEconomyStore((state) => state.award);
   const addNote = useLibraryStore((state) => state.addNote);
   const showToast = useUiStore((state) => state.showToast);
 
   const generate = async () => {
     setLoading(true);
     setError(null);
-    const outcome = await aiApplyToday(transcript);
+    const outcome = await aiApplyToday(transcript, videoId, video);
     setLoading(false);
-    if (outcome.ok) setPlan(outcome.value);
-    else setError(outcome.error);
+    if (outcome.ok) {
+      setPlan(outcome.value);
+      setNotice(outcome.grounding === 'metadata_only' || outcome.mode === 'local_extractive' ? outcome.notice : null);
+    } else {
+      setError(outcome.error);
+    }
   };
 
   const makeMission = (suggestion: ApplyTodayPlan['suggestions'][number]) => {
@@ -51,22 +58,34 @@ export function ApplyPanel({ videoId, categoryId, transcript }: Props) {
 
   const makeNote = () => {
     if (!plan) return;
-    addNote({
+    const note = addNote({
       videoId,
-      title: 'Aplicar hoje',
+      title: `Aplicar hoje: ${video?.title ?? videoId}`,
       body: plan.suggestions.map((suggestion, index) => `${index + 1}. ${suggestion.title}\n${suggestion.detail} (${suggestion.minutes} min)`).join('\n\n'),
       tags: ['aplicar', 'mind-ai'],
     });
-    showToast('Plano salvo como anotação.');
+    const reward = award({
+      activity: 'note',
+      contentId: note.id,
+      ...(categoryId ? { categoryId } : {}),
+    });
+    if (reward.ok && reward.granted) {
+      showToast(`Plano salvo: +${reward.granted.xp} XP · +${reward.granted.coins} moedas`, 'reward');
+    } else {
+      showToast('Plano salvo como anotação.');
+    }
   };
 
   return (
     <View style={{ gap: 16 }}>
       <Text variant="small" color={colors.textMuted}>
-        Pequenas ações reais a partir do vídeo. Elas viram missões suas: você escolhe o ritmo, nada é cobrado.
+        {transcript
+          ? 'Pequenas ações reais a partir do vídeo. Elas viram missões suas: você escolhe o ritmo, nada é cobrado.'
+          : 'Sem transcrição, as sugestões são preliminares e partem apenas do tema anunciado no título e na descrição.'}
       </Text>
 
       <Button label={loading ? 'Buscando ações…' : plan ? 'Gerar novas ações' : 'Como posso usar isso hoje?'} onPress={() => void generate()} disabled={loading} />
+      {notice ? <Text variant="caption" color={colors.textMuted}>{notice}</Text> : null}
 
       {error ? <AiErrorNotice error={error} /> : null}
 

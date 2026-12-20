@@ -21,6 +21,17 @@ import type {
 } from '@mind/core';
 import { mindStorage } from '@/data/local/storage';
 import { uid } from '@/lib/format';
+import {
+  pushMindMapCreate,
+  pushMindMapDelete,
+  pushMindMapUpdate,
+  pushNoteCreate,
+  pushNoteDelete,
+  pushNoteUpdate,
+  pushProgress,
+  pushSavedVideo,
+  pushSummaryDelete,
+} from '@/services/syncBridge';
 
 interface LibraryStore {
   savedVideos: SavedVideo[];
@@ -78,6 +89,17 @@ interface LibraryStore {
   clearConversation: (id: string) => void;
 
   saveTranscript: (transcript: Transcript) => void;
+  removeTranscript: (videoId: string) => void;
+
+  replaceNoteId: (localId: string, remote: Note) => void;
+  replaceMindMapId: (localId: string, remote: MindMap) => void;
+  mergeRemoteLibrary: (patch: {
+    savedVideos?: SavedVideo[];
+    progress?: Record<string, WatchProgress>;
+    notes?: Note[];
+    summaries?: Summary[];
+    mindmaps?: MindMap[];
+  }) => void;
 
   exportAll: () => string;
   resetLibrary: () => void;
@@ -106,10 +128,11 @@ export const useLibraryStore = create<LibraryStore>()(
 
       savedList: (videoId) => get().savedVideos.find((entry) => entry.videoId === videoId)?.list,
 
-      toggleSaved: (videoId, list = 'favorites') =>
+      toggleSaved: (videoId, list = 'favorites') => {
+        const existing = get().savedVideos.find((entry) => entry.videoId === videoId);
+        const removing = Boolean(existing && existing.list === list);
         set((state) => {
-          const existing = state.savedVideos.find((entry) => entry.videoId === videoId);
-          if (existing && existing.list === list) {
+          if (removing) {
             return { savedVideos: state.savedVideos.filter((entry) => entry.videoId !== videoId) };
           }
           if (existing) {
@@ -122,7 +145,9 @@ export const useLibraryStore = create<LibraryStore>()(
           return {
             savedVideos: [{ videoId, list, savedAt: new Date().toISOString() }, ...state.savedVideos],
           };
-        }),
+        });
+        void pushSavedVideo(videoId, list, removing ? 'unsave' : 'save');
+      },
 
       toggleLike: (videoId) =>
         set((state) => ({
@@ -131,21 +156,22 @@ export const useLibraryStore = create<LibraryStore>()(
             : [videoId, ...state.likedVideoIds],
         })),
 
-      recordProgress: ({ videoId, positionSeconds, durationSeconds, foregroundDelta = 0, backgroundDelta = 0 }) =>        set((state) => {
-          const previous = state.progress[videoId];
-          const safeDuration = Math.max(1, durationSeconds);
-          const position = Math.max(0, Math.min(positionSeconds, safeDuration));
-          const next: WatchProgress = {
-            videoId,
-            positionSeconds: position,
-            durationSeconds: safeDuration,
-            completed: position / safeDuration >= 0.9,
-            foregroundSeconds: (previous?.foregroundSeconds ?? 0) + Math.max(0, foregroundDelta),
-            backgroundSeconds: (previous?.backgroundSeconds ?? 0) + Math.max(0, backgroundDelta),
-            updatedAt: new Date().toISOString(),
-          };
-          return { progress: { ...state.progress, [videoId]: next } };
-        }),
+      recordProgress: ({ videoId, positionSeconds, durationSeconds, foregroundDelta = 0, backgroundDelta = 0 }) => {
+        const previous = get().progress[videoId];
+        const safeDuration = Math.max(1, durationSeconds);
+        const position = Math.max(0, Math.min(positionSeconds, safeDuration));
+        const next: WatchProgress = {
+          videoId,
+          positionSeconds: position,
+          durationSeconds: safeDuration,
+          completed: position / safeDuration >= 0.9,
+          foregroundSeconds: (previous?.foregroundSeconds ?? 0) + Math.max(0, foregroundDelta),
+          backgroundSeconds: (previous?.backgroundSeconds ?? 0) + Math.max(0, backgroundDelta),
+          updatedAt: new Date().toISOString(),
+        };
+        set((state) => ({ progress: { ...state.progress, [videoId]: next } }));
+        void pushProgress(next);
+      },
 
       clearHistory: () => set({ progress: {} }),
 
@@ -161,20 +187,29 @@ export const useLibraryStore = create<LibraryStore>()(
           ...(input.videoId ? { videoId: input.videoId } : {}),
         };
         set({ notes: [note, ...get().notes] });
+        void pushNoteCreate(note, (remote) => get().replaceNoteId(note.id, remote));
         return note;
       },
 
-      updateNote: (id, patch) =>
+      updateNote: (id, patch) => {
         set({
           notes: get().notes.map((note) =>
             note.id === id ? { ...note, ...patch, updatedAt: new Date().toISOString() } : note,
           ),
-        }),
+        });
+        void pushNoteUpdate(id, patch);
+      },
 
-      deleteNote: (id) => set({ notes: get().notes.filter((note) => note.id !== id) }),
+      deleteNote: (id) => {
+        set({ notes: get().notes.filter((note) => note.id !== id) });
+        void pushNoteDelete(id);
+      },
 
       addSummary: (summary) => set({ summaries: [summary, ...get().summaries] }),
-      deleteSummary: (id) => set({ summaries: get().summaries.filter((summary) => summary.id !== id) }),
+      deleteSummary: (id) => {
+        set({ summaries: get().summaries.filter((summary) => summary.id !== id) });
+        void pushSummaryDelete(id);
+      },
 
       addMindMap: (input) => {
         const now = new Date().toISOString();
@@ -189,17 +224,23 @@ export const useLibraryStore = create<LibraryStore>()(
           ...(input.videoId ? { videoId: input.videoId } : {}),
         };
         set({ mindmaps: [map, ...get().mindmaps] });
+        void pushMindMapCreate(map, (remote) => get().replaceMindMapId(map.id, remote));
         return map;
       },
 
-      updateMindMap: (id, patch) =>
+      updateMindMap: (id, patch) => {
         set({
           mindmaps: get().mindmaps.map((map) =>
             map.id === id ? { ...map, ...patch, updatedAt: new Date().toISOString() } : map,
           ),
-        }),
+        });
+        void pushMindMapUpdate(id, patch);
+      },
 
-      deleteMindMap: (id) => set({ mindmaps: get().mindmaps.filter((map) => map.id !== id) }),
+      deleteMindMap: (id) => {
+        set({ mindmaps: get().mindmaps.filter((map) => map.id !== id) });
+        void pushMindMapDelete(id);
+      },
 
       addConcept: (input) => {
         const concept: KnowledgeConcept = {
@@ -326,6 +367,68 @@ export const useLibraryStore = create<LibraryStore>()(
 
       saveTranscript: (transcript) =>
         set({ transcripts: { ...get().transcripts, [transcript.videoId]: transcript } }),
+
+      removeTranscript: (videoId) =>
+        set((state) => {
+          const next = { ...state.transcripts };
+          delete next[videoId];
+          return { transcripts: next };
+        }),
+
+      replaceNoteId: (localId, remote) =>
+        set((state) => ({
+          notes: state.notes.map((note) => (note.id === localId ? remote : note)),
+        })),
+
+      replaceMindMapId: (localId, remote) =>
+        set((state) => ({
+          mindmaps: state.mindmaps.map((map) => (map.id === localId ? remote : map)),
+        })),
+
+      mergeRemoteLibrary: (patch) =>
+        set((state) => {
+          const savedMap = new Map<string, SavedVideo>();
+          for (const item of state.savedVideos) savedMap.set(`${item.videoId}:${item.list}`, item);
+          for (const item of patch.savedVideos ?? []) {
+            const key = `${item.videoId}:${item.list}`;
+            const existing = savedMap.get(key);
+            if (!existing || item.savedAt > existing.savedAt) savedMap.set(key, item);
+          }
+
+          const mergedProgress = { ...state.progress };
+          for (const [videoId, remote] of Object.entries(patch.progress ?? {})) {
+            const local = mergedProgress[videoId];
+            if (!local || remote.updatedAt > local.updatedAt) {
+              mergedProgress[videoId] = remote;
+            }
+          }
+
+          const mergeById = <T extends { id: string; updatedAt?: string; createdAt: string }>(
+            localList: T[],
+            remoteList: T[] | undefined,
+          ): T[] => {
+            if (!remoteList) return localList;
+            const byId = new Map<string, T>();
+            for (const item of localList) byId.set(item.id, item);
+            for (const item of remoteList) {
+              const existing = byId.get(item.id);
+              const remoteDate = item.updatedAt ?? item.createdAt;
+              const localDate = existing ? (existing.updatedAt ?? existing.createdAt) : '';
+              if (!existing || remoteDate >= localDate) byId.set(item.id, item);
+            }
+            return [...byId.values()].sort((a, b) =>
+              (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
+            );
+          };
+
+          return {
+            savedVideos: [...savedMap.values()].sort((a, b) => b.savedAt.localeCompare(a.savedAt)),
+            progress: mergedProgress,
+            notes: mergeById(state.notes, patch.notes),
+            summaries: mergeById(state.summaries, patch.summaries),
+            mindmaps: mergeById(state.mindmaps, patch.mindmaps),
+          };
+        }),
 
       exportAll: () =>
         JSON.stringify(

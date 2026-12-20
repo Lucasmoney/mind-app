@@ -16,10 +16,11 @@ import {
   type Transcript,
   type Validation,
 } from '@mind/core';
+import { DEFAULT_MODELS, type AiSettings } from '../../config.js';
 import { AppError, notFound, serviceUnavailable, unprocessable, upstreamError } from '../../lib/errors.js';
 import { requireOwned } from '../../lib/ownership.js';
 import { startOfUtcDay } from '../../lib/time.js';
-import { AI_SETUP_HINT } from '../../providers/ai/index.js';
+import { AI_SETUP_HINT, resolveProviderSettings } from '../../providers/ai/index.js';
 import { AiProviderError, type AiProvider } from '../../providers/ai/types.js';
 import { toCoreMindMap } from '../library/library.service.js';
 import { toCoreQuiz } from '../quiz/quiz.service.js';
@@ -27,14 +28,19 @@ import { toCoreTranscript } from '../transcripts/transcripts.service.js';
 import {
   SYSTEM_ANALYST,
   SYSTEM_TUTOR,
+  applyTodayMetadataPrompt,
   applyTodayPrompt,
   chatPrompt,
   comparePrompt,
+  explainMetadataPrompt,
   explainPrompt,
+  mindMapMetadataPrompt,
   mindMapPrompt,
+  quizMetadataPrompt,
   quizPrompt,
   summaryMetadataPrompt,
   summaryPrompt,
+  type VideoContext,
 } from './ai.prompts.js';
 import type { AiRepository } from './ai.repository.js';
 import type {
@@ -47,6 +53,30 @@ import type {
   QuizBody,
   SummaryBody,
 } from './ai.schemas.js';
+
+export type AiSourceBasis = 'transcript' | 'metadata_only';
+
+export interface AiSourceDisclosure {
+  sourceBasis: AiSourceBasis;
+  limitedAnalysis: boolean;
+  sourceDisclosure: string;
+}
+
+export function buildSourceDisclosure(basis: AiSourceBasis): AiSourceDisclosure {
+  if (basis === 'transcript') {
+    return {
+      sourceBasis: 'transcript',
+      limitedAnalysis: false,
+      sourceDisclosure: 'Análise fundamentada na transcrição fornecida do vídeo.',
+    };
+  }
+  return {
+    sourceBasis: 'metadata_only',
+    limitedAnalysis: true,
+    sourceDisclosure:
+      'Análise limitada aos metadados reais do vídeo (título, canal, descrição e duração), pois não há transcrição disponível. O vídeo completo não foi analisado.',
+  };
+}
 
 /** Model output is untrusted text: pull the first JSON object out of it. */
 export function extractJson(text: string): unknown | null {
@@ -64,6 +94,7 @@ export function extractJson(text: string): unknown | null {
 export interface AiServiceDeps {
   provider: AiProvider | null;
   repository: AiRepository;
+  aiConfig?: AiSettings;
   now?: () => Date;
 }
 
@@ -85,6 +116,20 @@ export function createAiService(deps: AiServiceDeps) {
     const video = await deps.repository.findVideo(videoId);
     if (!video) throw notFound('Vídeo');
     return video;
+  }
+
+  function toVideoContext(video: {
+    title: string;
+    channelName: string;
+    description: string;
+    durationSeconds: number;
+  }): VideoContext {
+    return {
+      title: video.title,
+      channelName: video.channelName,
+      description: video.description,
+      durationSeconds: video.durationSeconds,
+    };
   }
 
   async function resolveTranscript(
@@ -156,7 +201,11 @@ export function createAiService(deps: AiServiceDeps) {
           errorCode: String(error.statusCode),
         });
         if (error.statusCode === 429) {
-          throw new AppError(429, 'rate_limited', 'O provedor de IA limitou a taxa de requisições. Tente novamente em instantes.');
+          throw new AppError(
+            429,
+            'rate_limited',
+            'O provedor de IA limitou a taxa de requisições. Tente novamente em instantes.',
+          );
         }
         throw upstreamError('O provedor de IA não respondeu como esperado. Tente novamente.', {
           retryable: error.retryable,
@@ -185,12 +234,7 @@ export function createAiService(deps: AiServiceDeps) {
       system: SYSTEM_ANALYST,
       prompt: transcript
         ? summaryPrompt(input.mode, transcript)
-        : summaryMetadataPrompt(input.mode, {
-            title: video.title,
-            channelName: video.channelName,
-            description: video.description,
-            durationSeconds: video.durationSeconds,
-          }),
+        : summaryMetadataPrompt(input.mode, toVideoContext(video)),
       json: true,
       maxOutputTokens: 3000,
     });
@@ -201,7 +245,9 @@ export function createAiService(deps: AiServiceDeps) {
       content = {
         ...content,
         timestamps: [],
-        overview: `Análise limitada ao título e à descrição. ${content.overview}`,
+        overview: content.overview.startsWith('Análise limitada')
+          ? content.overview
+          : `Análise limitada ao título e à descrição. ${content.overview}`,
       };
     }
     const saved = input.save
@@ -216,6 +262,7 @@ export function createAiService(deps: AiServiceDeps) {
           transcriptSource: transcript?.source ?? 'unavailable',
         })
       : null;
+    const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     return {
       id: saved?.id ?? null,
       videoId: input.videoId,
@@ -225,17 +272,21 @@ export function createAiService(deps: AiServiceDeps) {
       model: completion.model,
       basedOnTranscript: Boolean(transcript),
       transcriptSource: transcript?.source ?? 'unavailable',
-      grounding: transcript ? 'transcript' : 'metadata_only',
+      grounding: basis,
+      ...buildSourceDisclosure(basis),
       createdAt: (saved?.createdAt ?? now()).toISOString(),
     };
   }
 
   async function explain(userId: string, input: ExplainBody) {
-    await ensureVideo(input.videoId);
-    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
+    const video = await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'explain', {
       system: SYSTEM_TUTOR,
-      prompt: explainPrompt(input.concept, input.style, transcript),
+      prompt: transcript
+        ? explainPrompt(input.concept, input.style, transcript)
+        : explainMetadataPrompt(input.concept, input.style, toVideoContext(video)),
       maxOutputTokens: 1500,
     });
     return {
@@ -245,6 +296,7 @@ export function createAiService(deps: AiServiceDeps) {
       answer: completion.text.trim(),
       provider: completion.provider,
       model: completion.model,
+      ...buildSourceDisclosure(basis),
     };
   }
 
@@ -283,7 +335,7 @@ export function createAiService(deps: AiServiceDeps) {
       references: answer.references,
     });
 
-    return { conversationId: conversation.id, answer };
+    return { conversationId: conversation.id, answer, ...buildSourceDisclosure('transcript') };
   }
 
   async function getConversation(userId: string, id: string) {
@@ -304,11 +356,12 @@ export function createAiService(deps: AiServiceDeps) {
   }
 
   async function mindMap(userId: string, input: MindMapBody) {
-    await ensureVideo(input.videoId);
-    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
+    const video = await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'mindmap', {
       system: SYSTEM_ANALYST,
-      prompt: mindMapPrompt(transcript),
+      prompt: transcript ? mindMapPrompt(transcript) : mindMapMetadataPrompt(toVideoContext(video)),
       json: true,
       maxOutputTokens: 2000,
     });
@@ -335,37 +388,43 @@ export function createAiService(deps: AiServiceDeps) {
       edges,
       nodes,
     });
-    return toCoreMindMap(row);
+    return { ...toCoreMindMap(row), ...buildSourceDisclosure(basis) };
   }
 
   async function quiz(userId: string, input: QuizBody) {
-    await ensureVideo(input.videoId);
-    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
+    const video = await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'quiz', {
       system: SYSTEM_ANALYST,
-      prompt: quizPrompt(transcript),
+      prompt: transcript ? quizPrompt(transcript) : quizMetadataPrompt(toVideoContext(video)),
       json: true,
       maxOutputTokens: 2500,
     });
     const draft = parseModelJson<QuizDraft>(completion.text, parseQuizDraft);
+    const questions = transcript
+      ? draft.questions
+      : draft.questions.map(({ timestampSeconds: _ignored, ...rest }) => rest);
     const row = await deps.repository.createQuiz(userId, {
       title: draft.title,
       videoId: input.videoId,
-      questions: draft.questions,
+      questions,
     });
-    return toCoreQuiz(row);
+    return { ...toCoreQuiz(row), ...buildSourceDisclosure(basis) };
   }
 
   async function applyToday(userId: string, input: ApplyTodayBody) {
-    await ensureVideo(input.videoId);
-    const transcript = requireTranscript(await resolveTranscript(userId, input.videoId, input.transcript));
+    const video = await ensureVideo(input.videoId);
+    const transcript = await resolveTranscript(userId, input.videoId, input.transcript);
+    const basis: AiSourceBasis = transcript ? 'transcript' : 'metadata_only';
     const completion = await complete(userId, 'apply_today', {
       system: SYSTEM_ANALYST,
-      prompt: applyTodayPrompt(transcript),
+      prompt: transcript ? applyTodayPrompt(transcript) : applyTodayMetadataPrompt(toVideoContext(video)),
       json: true,
       maxOutputTokens: 1200,
     });
-    return parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, input.videoId));
+    const plan = parseModelJson(completion.text, (value) => parseApplyTodayPlan(value, input.videoId));
+    return { ...plan, ...buildSourceDisclosure(basis) };
   }
 
   async function compare(userId: string, input: CompareBody) {
@@ -381,7 +440,10 @@ export function createAiService(deps: AiServiceDeps) {
       json: true,
       maxOutputTokens: 2500,
     });
-    return parseModelJson<CompareResult>(completion.text, parseCompareResult);
+    return {
+      ...parseModelJson<CompareResult>(completion.text, parseCompareResult),
+      ...buildSourceDisclosure('transcript'),
+    };
   }
 
   async function usage(userId: string) {
@@ -409,7 +471,64 @@ export function createAiService(deps: AiServiceDeps) {
     };
   }
 
-  return { summary, explain, chat, getConversation, mindMap, quiz, applyToday, compare, usage };
+  async function providersStatus(userId: string) {
+    const aiConfig = deps.aiConfig ?? {};
+    const active = resolveProviderSettings(aiConfig);
+    const since = startOfUtcDay(now());
+    const [today, byProvider] = await Promise.all([
+      deps.repository.usageToday(userId, since),
+      typeof deps.repository.usageByProvider === 'function'
+        ? deps.repository.usageByProvider(userId)
+        : Promise.resolve([]),
+    ]);
+
+    return {
+      configured: Boolean(active),
+      forcedProvider: aiConfig.forcedProvider ?? null,
+      activeProvider: active ? { id: active.provider, model: active.model } : null,
+      providers: [
+        {
+          id: 'openai' as const,
+          configured: Boolean(aiConfig.openai),
+          model: aiConfig.openai?.model ?? DEFAULT_MODELS.openai,
+          ...(aiConfig.openai?.baseUrl ? { baseUrl: aiConfig.openai.baseUrl } : {}),
+        },
+        {
+          id: 'anthropic' as const,
+          configured: Boolean(aiConfig.anthropic),
+          model: aiConfig.anthropic?.model ?? DEFAULT_MODELS.anthropic,
+        },
+        {
+          id: 'gemini' as const,
+          configured: Boolean(aiConfig.gemini),
+          model: aiConfig.gemini?.model ?? DEFAULT_MODELS.gemini,
+        },
+      ],
+      setupRequired: active
+        ? null
+        : {
+            integration: 'ai',
+            envVars: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'],
+            hint: AI_SETUP_HINT,
+          },
+      usage: {
+        today: {
+          requests: today._count._all,
+          inputTokens: today._sum.inputTokens ?? 0,
+          outputTokens: today._sum.outputTokens ?? 0,
+        },
+        byProvider: byProvider.map((row) => ({
+          provider: row.provider,
+          model: row.model,
+          requests: row._count._all,
+          inputTokens: row._sum.inputTokens ?? 0,
+          outputTokens: row._sum.outputTokens ?? 0,
+        })),
+      },
+    };
+  }
+
+  return { summary, explain, chat, getConversation, mindMap, quiz, applyToday, compare, usage, providersStatus };
 }
 
 export type AiService = ReturnType<typeof createAiService>;

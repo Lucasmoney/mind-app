@@ -6,9 +6,10 @@ import { colors } from '@/design/tokens';
 import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { Text } from '@/components/ui/Text';
-import { aiSummary, type AiSuccess } from './service';
+import { aiSummary, type AiSuccess, type AiVideoContext } from './service';
 import { AiErrorNotice, PanelSection } from './AiErrorNotice';
 import { SUMMARY_MODE_LABELS, summaryAsText } from './copy';
+import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
 import { uid } from '@/lib/format';
@@ -44,9 +45,10 @@ interface Props {
   categoryId?: string;
   /** Null means metadata-only analysis (title/description), never a fake summary. */
   transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function SummaryPanel({ videoId, transcript }: Props) {
+export function SummaryPanel({ videoId, categoryId, transcript, video }: Props) {
   const [mode, setMode] = useState<SummaryMode>('detailed');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AiSuccess<SummaryContent> | null>(null);
@@ -54,13 +56,14 @@ export function SummaryPanel({ videoId, transcript }: Props) {
   const [saved, setSaved] = useState(false);
   const addSummary = useLibraryStore((state) => state.addSummary);
   const addNote = useLibraryStore((state) => state.addNote);
+  const award = useEconomyStore((state) => state.award);
   const showToast = useUiStore((state) => state.showToast);
 
   const generate = async () => {
     setLoading(true);
     setError(null);
     setSaved(false);
-    const outcome = await aiSummary(transcript, mode, videoId);
+    const outcome = await aiSummary(transcript, mode, videoId, video);
     setLoading(false);
     if (outcome.ok) setResult(outcome);
     else {
@@ -88,13 +91,22 @@ export function SummaryPanel({ videoId, transcript }: Props) {
 
   const saveAsNote = () => {
     if (!result) return;
-    addNote({
+    const note = addNote({
       videoId,
-      title: `Resumo (${SUMMARY_MODE_LABELS[mode]}): ${videoId}`,
+      title: `Resumo (${SUMMARY_MODE_LABELS[mode]}): ${video?.title ?? videoId}`,
       body: summaryAsText(result.value),
       tags: ['resumo', 'mind-ai'],
     });
-    showToast('Resumo salvo como anotação.');
+    const reward = award({
+      activity: 'note',
+      contentId: note.id,
+      ...(categoryId ? { categoryId } : {}),
+    });
+    if (reward.ok && reward.granted) {
+      showToast(`Anotação salva: +${reward.granted.xp} XP · +${reward.granted.coins} moedas`, 'reward');
+    } else {
+      showToast('Resumo salvo como anotação.');
+    }
   };
 
   return (

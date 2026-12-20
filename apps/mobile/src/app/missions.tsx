@@ -14,6 +14,7 @@ import { CoinGlyph } from '@/components/ui/CoinPill';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useEconomyStore } from '@/state/economy';
 import { useUiStore } from '@/state/ui';
+import { syncEconomy } from '@/services/syncService';
 
 const TABS = [
   { id: 'daily', label: 'Diárias' },
@@ -86,6 +87,7 @@ export default function MissionsScreen() {
 
   useEffect(() => {
     ensureMissions();
+    void syncEconomy();
   }, [ensureMissions]);
 
   const grouped = useMemo(() => {

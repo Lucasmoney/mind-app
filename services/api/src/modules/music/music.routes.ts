@@ -7,6 +7,7 @@ import { createMusicService } from './music.service.js';
 import {
   idParamsSchema,
   itemParamsSchema,
+  musicReferenceCreateSchema,
   playlistCreateSchema,
   playlistItemCreateSchema,
   playlistUpdateSchema,
@@ -61,5 +62,18 @@ export const musicRoutes: FastifyPluginAsync<MusicRoutesOptions> = async (app, o
   app.delete('/playlists/:id/items/:itemId', async (request) => {
     const { id, itemId } = parseWith(itemParamsSchema, request.params);
     return service.removeTrack(request.userId, id, itemId);
+  });
+
+  app.get('/references', async (request) => service.listReferences(request.userId));
+
+  app.post('/references', async (request, reply) => {
+    const input = parseWith(musicReferenceCreateSchema, request.body);
+    const created = await service.saveReference(request.userId, input);
+    return reply.status(201).send(created);
+  });
+
+  app.delete('/references/:id', async (request) => {
+    const { id } = parseWith(idParamsSchema, request.params);
+    return service.deleteReference(request.userId, id);
   });
 };

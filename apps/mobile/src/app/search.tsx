@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { ChevronLeft, Search as SearchIcon, SlidersHorizontal } from 'lucide-react-native';
@@ -16,13 +16,20 @@ import { SwitchRow } from '@/components/ui/SwitchRow';
 import { Button } from '@/components/ui/Button';
 import { Notice } from '@/components/ui/Notice';
 import { Loader } from '@/components/ui/Loader';
-import { CATEGORIES, CHANNELS } from '@/data/demo/catalog';
+import { CATEGORIES, CHANNELS, categoryLabel } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
 import { useContentStore } from '@/state/content';
+import { useVideosStore } from '@/state/videos';
 import { isApiConfigured } from '@/services/apiClient';
 import { searchChannels } from '@/services/contentApi';
-import { publicChannelsMatching } from '@/services/youtubePublic';
-import { useVideoSearch } from '@/features/content/useVideoSearch';
+import {
+  isQuotaExceededError,
+  youtubeService,
+  type MindVideo,
+  type VideoDuration,
+  type VideoOrder,
+  type YoutubeSetupRequired,
+} from '@/services/youtubeService';
 
 const TYPES = [
   { id: 'all', label: 'Tudo' },
@@ -33,27 +40,75 @@ const TYPES = [
 ];
 
 const SUGGESTIONS = ['Nietzsche', 'Filosofia', 'Aprendizado', 'Astronomia', 'Entropia', 'Comunicação', 'Finanças', 'IA'];
-const ORDERS = [
+
+const ORDERS: { id: VideoOrder; label: string }[] = [
   { id: 'relevance', label: 'Relevância' },
   { id: 'date', label: 'Recentes' },
   { id: 'viewCount', label: 'Mais vistos' },
 ];
-const DURATIONS = [
+
+const DURATIONS: { id: VideoDuration; label: string }[] = [
   { id: 'any', label: 'Qualquer duração' },
-  { id: 'short', label: 'Curtos' },
-  { id: 'medium', label: 'Médios' },
-  { id: 'long', label: 'Longos' },
+  { id: 'short', label: 'Curtos (<4 min)' },
+  { id: 'medium', label: 'Médios (4–20 min)' },
+  { id: 'long', label: 'Longos (>20 min)' },
 ];
+
+type PublishedFilter = 'any' | 'day' | 'week' | 'month' | 'year';
+
+const PUBLISHED_OPTIONS: { id: PublishedFilter; label: string }[] = [
+  { id: 'any', label: 'Qualquer data' },
+  { id: 'day', label: 'Últimas 24h' },
+  { id: 'week', label: 'Última semana' },
+  { id: 'month', label: 'Último mês' },
+  { id: 'year', label: 'Último ano' },
+];
+
+const EDUCATIONAL_KINDS = new Set(['educational', 'documentary', 'analysis', 'tutorial', 'class', 'reflection']);
+
+function resolvePublishedAfter(filter: PublishedFilter): string | undefined {
+  if (filter === 'any') return undefined;
+  const now = Date.now();
+  const ms: Record<Exclude<PublishedFilter, 'any'>, number> = {
+    day: 86_400_000,
+    week: 7 * 86_400_000,
+    month: 30 * 86_400_000,
+    year: 365 * 86_400_000,
+  };
+  return new Date(now - ms[filter]).toISOString();
+}
+
+function dedupeVideos(items: MindVideo[]): MindVideo[] {
+  const seen = new Set<string>();
+  return items.filter((video) => {
+    if (seen.has(video.id)) return false;
+    seen.add(video.id);
+    return true;
+  });
+}
 
 export default function SearchScreen() {
   const router = useRouter();
   const [query, setQuery] = useState('');
   const [type, setType] = useState('all');
+  const [categoryId, setCategoryId] = useState<string>('all');
   const [panel, setPanel] = useState(false);
   const [educationalOnly, setEducationalOnly] = useState(false);
   const [hideWatched, setHideWatched] = useState(false);
-  const [order, setOrder] = useState<'relevance' | 'date' | 'viewCount'>('relevance');
-  const [duration, setDuration] = useState<'any' | 'short' | 'medium' | 'long'>('any');
+  const [order, setOrder] = useState<VideoOrder>('relevance');
+  const [duration, setDuration] = useState<VideoDuration>('any');
+  const [publishedFilter, setPublishedFilter] = useState<PublishedFilter>('any');
+
+  const [results, setResults] = useState<MindVideo[]>([]);
+  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
+  const [source, setSource] = useState<'youtube' | 'catalog' | 'demo' | 'unconfigured'>('unconfigured');
+  const [searchEnabled, setSearchEnabled] = useState(true);
+  const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string>();
+
   const [channels, setChannels] = useState<Channel[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(false);
 
@@ -63,71 +118,184 @@ export default function SearchScreen() {
   const recentSearches = useContentStore((state) => state.recentSearches);
   const rememberSearch = useContentStore((state) => state.rememberSearch);
   const clearSearches = useContentStore((state) => state.clearSearches);
-  const cacheChannel = useContentStore((state) => state.cacheChannel);
+  const rememberVideos = useVideosStore((state) => state.rememberVideos);
+  const rememberChannel = useVideosStore((state) => state.rememberChannel);
 
+  const requestSeq = useRef(0);
   const term = query.trim();
-  const hasQuery = term.length >= 2;
+  const hasCategoryFilter = categoryId !== 'all';
+  const hasSearchCriteria = term.length >= 2 || hasCategoryFilter;
 
-  const search = useVideoSearch({
-    ...(hasQuery ? { q: term } : {}),
-    order,
-    duration,
-    enabled: hasQuery,
-    limit: 12,
-  });
+  const publishedAfter = useMemo(() => resolvePublishedAfter(publishedFilter), [publishedFilter]);
+
+  const executeSearch = useCallback(
+    async (pageToken?: string, append = false) => {
+      if (!hasSearchCriteria) return;
+
+      if (!isApiConfigured) {
+        setResults([]);
+        setNextPageToken(null);
+        setSource('unconfigured');
+        setSearchEnabled(false);
+        setQuotaExceeded(false);
+        setError(undefined);
+        setSetupRequired({
+          integration: 'api',
+          envVar: 'EXPO_PUBLIC_API_URL',
+          hint: 'Configure EXPO_PUBLIC_API_URL apontando para o backend MIND para pesquisar vídeos reais no YouTube.',
+        });
+        return;
+      }
+
+      const seq = ++requestSeq.current;
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      setError(undefined);
+      setQuotaExceeded(false);
+
+      try {
+        const response = await youtubeService.searchVideos({
+          ...(term.length >= 2 ? { q: term } : {}),
+          ...(hasCategoryFilter ? { categoryId } : {}),
+          order,
+          duration,
+          ...(publishedAfter ? { publishedAfter } : {}),
+          ...(pageToken ? { pageToken } : {}),
+          limit: 12,
+        });
+
+        if (seq !== requestSeq.current) return;
+
+        setSource(response.source);
+        setSearchEnabled(response.searchEnabled);
+        setSetupRequired(response.setupRequired);
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+        setNextPageToken(response.nextPageToken);
+
+        if (response.source === 'youtube' || response.source === 'catalog') {
+          rememberVideos(response.items);
+          setResults((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
+        } else {
+          // When server has no YOUTUBE_API_KEY, do not fake YouTube search results.
+          setResults(append ? results : []);
+        }
+      } catch (caught) {
+        if (seq !== requestSeq.current) return;
+        if (isQuotaExceededError(caught)) {
+          setQuotaExceeded(true);
+          setError(
+            'Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária; o restante do MIND continua funcionando.',
+          );
+        } else {
+          setError(caught instanceof Error ? caught.message : 'Não foi possível concluir a busca no YouTube.');
+        }
+        if (!append) {
+          setResults([]);
+          setNextPageToken(null);
+        }
+      } finally {
+        if (seq === requestSeq.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [hasSearchCriteria, term, hasCategoryFilter, categoryId, order, duration, publishedAfter, rememberVideos, results],
+  );
 
   useEffect(() => {
-    if (!hasQuery) {
+    if (!hasSearchCriteria) {
+      setResults([]);
+      setNextPageToken(null);
+      setError(undefined);
+      setQuotaExceeded(false);
+      setSetupRequired(null);
+      setLoading(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void executeSearch();
+    }, 450);
+
+    return () => clearTimeout(timer);
+  }, [hasSearchCriteria, term, categoryId, order, duration, publishedAfter]);
+
+  useEffect(() => {
+    if (term.length < 2) {
+      setChannels([]);
+      setChannelsLoading(false);
+      return;
+    }
+    if (!isApiConfigured) {
       setChannels([]);
       return;
     }
+
+    let alive = true;
     const timer = setTimeout(() => {
-      const demoMatches = CHANNELS.filter((channel) =>
-        `${channel.name} ${channel.handle ?? ''}`.toLocaleLowerCase().includes(term.toLocaleLowerCase()),
-      );
-      const localMatches = [...publicChannelsMatching(term), ...demoMatches];
-      if (!isApiConfigured) {
-        setChannels(localMatches);
-        return;
-      }
       setChannelsLoading(true);
       searchChannels(term)
         .then((response) => {
-          response.items.forEach(cacheChannel);
-          setChannels(response.items.length > 0 ? response.items : localMatches);
+          if (!alive) return;
+          response.items.forEach(rememberChannel);
+          setChannels(response.items);
         })
-        .catch(() => setChannels(localMatches))
-        .finally(() => setChannelsLoading(false));
+        .catch(() => {
+          if (alive) setChannels([]);
+        })
+        .finally(() => {
+          if (alive) setChannelsLoading(false);
+        });
     }, 450);
-    return () => clearTimeout(timer);
-  }, [term, hasQuery, cacheChannel]);
+
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [term, rememberChannel]);
+
+  const effectiveEducationalOnly = educationalOnly || type === 'educational';
 
   const videos = useMemo(
     () =>
-      search.items.filter((video) => {
-        if (educationalOnly && !['educational', 'documentary', 'analysis', 'tutorial', 'class', 'reflection'].includes(video.kind)) {
-          return false;
-        }
+      results.filter((video) => {
+        if (effectiveEducationalOnly && !EDUCATIONAL_KINDS.has(video.kind)) return false;
         if (hideWatched && progress[video.id]) return false;
         return true;
       }),
-    [search.items, educationalOnly, hideWatched, progress],
+    [results, effectiveEducationalOnly, hideWatched, progress],
   );
 
   const topics = useMemo(
-    () => (hasQuery ? CATEGORIES.filter((category) => category.label.toLocaleLowerCase().includes(term.toLocaleLowerCase())) : []),
-    [term, hasQuery],
+    () =>
+      term.length >= 2
+        ? CATEGORIES.filter((category) => category.label.toLocaleLowerCase().includes(term.toLocaleLowerCase()))
+        : [],
+    [term],
   );
 
   const showVideos = type === 'all' || type === 'videos' || type === 'educational';
   const showChannels = type === 'all' || type === 'channels';
   const showTopics = type === 'all' || type === 'topics';
+
+  const activeFiltersCount =
+    (categoryId !== 'all' ? 1 : 0) +
+    (duration !== 'any' ? 1 : 0) +
+    (order !== 'relevance' ? 1 : 0) +
+    (publishedFilter !== 'any' ? 1 : 0) +
+    (educationalOnly ? 1 : 0) +
+    (hideWatched ? 1 : 0);
+
   const nothing =
-    hasQuery &&
+    hasSearchCriteria &&
+    !loading &&
+    !quotaExceeded &&
+    !error &&
+    searchEnabled &&
     videos.length === 0 &&
     channels.length === 0 &&
-    topics.length === 0 &&
-    !search.loading;
+    topics.length === 0;
 
   const runSearch = (value: string) => {
     setQuery(value);
@@ -135,7 +303,7 @@ export default function SearchScreen() {
   };
 
   return (
-    <Screen keyboard contentStyle={{ paddingBottom: 24 }}>
+    <Screen keyboard contentStyle={{ paddingBottom: 28 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
         <Pressable onPress={() => router.back()} hitSlop={12} accessibilityLabel="Voltar">
           <ChevronLeft size={22} color={colors.text} strokeWidth={1.5} />
@@ -149,7 +317,16 @@ export default function SearchScreen() {
             left={<SearchIcon size={16} color={colors.textMuted} strokeWidth={1.5} />}
             right={
               <Pressable onPress={() => setPanel(true)} hitSlop={10} accessibilityLabel="Filtros de busca">
-                <SlidersHorizontal size={16} color={colors.textSecondary} strokeWidth={1.5} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <SlidersHorizontal
+                    size={16}
+                    color={activeFiltersCount > 0 ? colors.text : colors.textSecondary}
+                    strokeWidth={1.5}
+                  />
+                  {activeFiltersCount > 0 ? (
+                    <Text variant="micro" color={colors.text}>{activeFiltersCount}</Text>
+                  ) : null}
+                </View>
               </Pressable>
             }
             returnKeyType="search"
@@ -162,34 +339,52 @@ export default function SearchScreen() {
         {TYPES.map((item) => (
           <Chip key={item.id} label={item.label} selected={type === item.id} onPress={() => setType(item.id)} />
         ))}
+        {categoryId !== 'all' ? (
+          <Chip label={`Tema: ${categoryLabel(categoryId)} ×`} selected onPress={() => setCategoryId('all')} />
+        ) : null}
       </View>
 
-      {search.setupRequired && search.source !== 'youtube_public' && search.source !== 'youtube' ? (
+      {quotaExceeded ? (
         <View style={{ marginTop: 16 }}>
           <Notice
-            title="YouTube não conectado"
-            body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
+            tone="attention"
+            title="Cota diária do YouTube atingida"
+            body={
+              error ??
+              'A cota diária da YouTube Data API foi esgotada. Tente novamente após a renovação diária; seus vídeos salvos e notas continuam disponíveis.'
+            }
           />
         </View>
       ) : null}
 
-      {hasQuery && search.source === 'youtube_public' ? (
-        <Text variant="caption" color={colors.textMuted} style={{ marginTop: 12 }}>
-          Vídeos reais do YouTube dos canais acompanhados (feeds públicos). Para buscar em todo o YouTube, configure YOUTUBE_API_KEY no servidor.
-        </Text>
-      ) : null}
-
-      {search.error ? (
-        <View style={{ marginTop: 12 }}>
+      {!quotaExceeded && (!isApiConfigured || setupRequired || !searchEnabled) && hasSearchCriteria ? (
+        <View style={{ marginTop: 16 }}>
           <Notice
-            title="A busca real falhou"
-            body={`${search.error}${search.usingDemo ? ' Mostrando o catálogo de demonstração.' : ''}`}
+            title={!isApiConfigured ? 'API do MIND não configurada' : 'Chave do YouTube ausente no servidor'}
+            body={
+              setupRequired
+                ? `${setupRequired.hint} Variável: ${setupRequired.envVar}.`
+                : 'A busca real no YouTube exige conexão com o backend MIND e YOUTUBE_API_KEY configurada.'
+            }
           />
         </View>
       ) : null}
 
-      {!hasQuery ? (
-        <View style={{ marginTop: 28, gap: 20 }}>
+      {!quotaExceeded && error ? (
+        <View style={{ marginTop: 12 }}>
+          <Notice title="Não foi possível concluir a busca" body={error} />
+        </View>
+      ) : null}
+
+      {!hasSearchCriteria ? (
+        <View style={{ marginTop: 28, gap: 22 }}>
+          {!isApiConfigured ? (
+            <Notice
+              title="Backend não configurado"
+              body="Defina EXPO_PUBLIC_API_URL para habilitar a pesquisa oficial na YouTube Data API."
+            />
+          ) : null}
+
           {recentSearches.length > 0 ? (
             <View style={{ gap: 10 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -205,6 +400,7 @@ export default function SearchScreen() {
               </View>
             </View>
           ) : null}
+
           <View style={{ gap: 10 }}>
             <Text variant="micro" color={colors.textMuted}>SUGESTÕES</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -213,13 +409,30 @@ export default function SearchScreen() {
               ))}
             </View>
           </View>
+
           <View style={{ gap: 10 }}>
-            <Text variant="micro" color={colors.textMuted}>CANAIS</Text>
-            {CHANNELS.slice(0, 4).map((channel) => (
+            <Text variant="micro" color={colors.textMuted}>TEMAS</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {CATEGORIES.slice(0, 8).map((cat) => (
+                <Chip key={cat.id} label={cat.label} onPress={() => setCategoryId(cat.id)} />
+              ))}
+            </View>
+          </View>
+
+          <View style={{ gap: 10 }}>
+            <Text variant="micro" color={colors.textMuted}>EXEMPLOS LOCAIS (DEMONSTRAÇÃO)</Text>
+            {CHANNELS.slice(0, 3).map((channel) => (
               <Pressable
                 key={channel.id}
                 onPress={() => router.push({ pathname: '/channel/[id]', params: { id: channel.id } })}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 12,
+                  paddingVertical: 10,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.line,
+                }}
               >
                 <Avatar name={channel.name} size={34} />
                 <View style={{ flex: 1 }}>
@@ -229,26 +442,17 @@ export default function SearchScreen() {
               </Pressable>
             ))}
           </View>
-          <Text variant="caption" color={colors.textMuted}>
-            {isApiConfigured
-              ? 'A busca usa a YouTube Data API oficial através do backend MIND. Sem chave no servidor, o app mostra vídeos reais dos canais acompanhados via feeds públicos do YouTube.'
-              : 'Sem backend configurado, o app mostra vídeos reais do YouTube dos canais acompanhados via feeds públicos. Nada é baixado ou raspado; a reprodução é o player oficial.'}
-          </Text>
         </View>
       ) : (
         <View style={{ marginTop: 24, gap: 24 }}>
-          {search.loading ? <Loader label="Buscando no YouTube…" /> : null}
+          {loading ? <Loader label="Buscando no YouTube…" /> : null}
 
           {showVideos && videos.length > 0 ? (
             <View>
               <SectionHeader
                 title="Vídeos"
-                subtitle={`${videos.length}${search.hasMore ? '+' : ''} resultados${
-                  search.usingDemo
-                    ? ' de demonstração'
-                    : search.source === 'youtube_public'
-                      ? ' do YouTube (canais acompanhados)'
-                      : ' do YouTube'
+                subtitle={`${videos.length}${nextPageToken ? '+' : ''} resultados${
+                  source === 'youtube' ? ' oficiais do YouTube' : ' do catálogo'
                 }`}
               />
               <View style={{ marginTop: 6 }}>
@@ -256,20 +460,25 @@ export default function SearchScreen() {
                   <VideoRow
                     key={video.id}
                     video={video}
+                    progress={
+                      progress[video.id] && progress[video.id]!.durationSeconds > 0
+                        ? progress[video.id]!.positionSeconds / progress[video.id]!.durationSeconds
+                        : undefined
+                    }
                     saved={savedVideos.some((entry) => entry.videoId === video.id)}
                     onToggleSave={() => toggleSaved(video.id)}
                     onPress={() => router.push({ pathname: '/player/[id]', params: { id: video.id } })}
                   />
                 ))}
               </View>
-              {search.hasMore ? (
+              {nextPageToken ? (
                 <Button
-                  label={search.loadingMore ? 'Carregando…' : 'Carregar mais'}
+                  label={loadingMore ? 'Carregando…' : 'Carregar mais'}
                   variant="secondary"
                   size="sm"
-                  disabled={search.loadingMore}
-                  onPress={search.loadMore}
-                  style={{ marginTop: 10 }}
+                  disabled={loadingMore}
+                  onPress={() => void executeSearch(nextPageToken, true)}
+                  style={{ marginTop: 12 }}
                 />
               ) : null}
             </View>
@@ -283,12 +492,21 @@ export default function SearchScreen() {
                 <Pressable
                   key={channel.id}
                   onPress={() => router.push({ pathname: '/channel/[id]', params: { id: channel.id } })}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                    paddingVertical: 10,
+                    borderBottomWidth: 1,
+                    borderBottomColor: colors.line,
+                  }}
                 >
                   <Avatar name={channel.name} size={36} {...(channel.avatarUrl ? { uri: channel.avatarUrl } : {})} />
                   <View style={{ flex: 1 }}>
                     <Text variant="small">{channel.name}</Text>
-                    <Text variant="caption" color={colors.textMuted}>{channel.description ?? channel.handle ?? ''}</Text>
+                    <Text variant="caption" color={colors.textMuted}>
+                      {channel.description ?? channel.handle ?? ''}
+                    </Text>
                   </View>
                 </Pressable>
               ))}
@@ -300,7 +518,7 @@ export default function SearchScreen() {
               <SectionHeader title="Temas" />
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {topics.map((topic) => (
-                  <Chip key={topic.id} label={topic.label} onPress={() => setQuery(topic.label)} />
+                  <Chip key={topic.id} label={topic.label} onPress={() => setCategoryId(topic.id)} />
                 ))}
               </View>
             </View>
@@ -308,9 +526,9 @@ export default function SearchScreen() {
 
           {nothing ? (
             <View style={{ paddingVertical: 24, gap: 8 }}>
-              <Text variant="bodyStrong">Nada encontrado para “{term}”.</Text>
+              <Text variant="bodyStrong">Nada encontrado para “{term || categoryLabel(categoryId)}”.</Text>
               <Text variant="small" color={colors.textMuted}>
-                Tente outro termo, uma categoria ou remova os filtros.
+                Tente outro termo, outra categoria ou ajuste os filtros.
               </Text>
             </View>
           ) : null}
@@ -318,7 +536,7 @@ export default function SearchScreen() {
       )}
 
       <Sheet visible={panel} onClose={() => setPanel(false)} title="Filtros de busca">
-        <View style={{ gap: 12 }}>
+        <View style={{ gap: 16 }}>
           <SwitchRow
             title="Somente educativos"
             description="Aulas, documentários, análises e tutoriais."
@@ -331,23 +549,60 @@ export default function SearchScreen() {
             value={hideWatched}
             onValueChange={setHideWatched}
           />
+
+          <View style={{ gap: 8 }}>
+            <Text variant="micro" color={colors.textMuted}>CATEGORIA</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Chip label="Todas" selected={categoryId === 'all'} onPress={() => setCategoryId('all')} />
+              {CATEGORIES.slice(0, 12).map((item) => (
+                <Chip
+                  key={item.id}
+                  label={item.label}
+                  selected={categoryId === item.id}
+                  onPress={() => setCategoryId(item.id)}
+                />
+              ))}
+            </View>
+          </View>
+
           <View style={{ gap: 8 }}>
             <Text variant="micro" color={colors.textMuted}>ORDENAR POR</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {ORDERS.map((item) => (
-                <Chip key={item.id} label={item.label} selected={order === item.id} onPress={() => setOrder(item.id as typeof order)} />
+                <Chip key={item.id} label={item.label} selected={order === item.id} onPress={() => setOrder(item.id)} />
               ))}
             </View>
           </View>
+
           <View style={{ gap: 8 }}>
             <Text variant="micro" color={colors.textMuted}>DURAÇÃO</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               {DURATIONS.map((item) => (
-                <Chip key={item.id} label={item.label} selected={duration === item.id} onPress={() => setDuration(item.id as typeof duration)} />
+                <Chip
+                  key={item.id}
+                  label={item.label}
+                  selected={duration === item.id}
+                  onPress={() => setDuration(item.id)}
+                />
               ))}
             </View>
           </View>
-          <Button label="Fechar" fullWidth onPress={() => setPanel(false)} />
+
+          <View style={{ gap: 8 }}>
+            <Text variant="micro" color={colors.textMuted}>DATA DE PUBLICAÇÃO</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {PUBLISHED_OPTIONS.map((item) => (
+                <Chip
+                  key={item.id}
+                  label={item.label}
+                  selected={publishedFilter === item.id}
+                  onPress={() => setPublishedFilter(item.id)}
+                />
+              ))}
+            </View>
+          </View>
+
+          <Button label="Aplicar" fullWidth onPress={() => setPanel(false)} />
         </View>
       </Sheet>
     </Screen>

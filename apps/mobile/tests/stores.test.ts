@@ -2,6 +2,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The mobile stores persist through expo-sqlite/kv-store. In a Node test we
 // replace it with an in-memory implementation: the store logic is what matters.
+vi.mock('expo-constants', () => ({ default: { expoConfig: { extra: {} } } }));
+
+vi.mock('expo-secure-store', () => {
+  const secure = new Map<string, string>();
+  return {
+    getItemAsync: async (key: string) => secure.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => {
+      secure.set(key, value);
+    },
+    deleteItemAsync: async (key: string) => {
+      secure.delete(key);
+    },
+  };
+});
+
 vi.mock('expo-sqlite/kv-store', () => {
   const memory = new Map<string, string>();
   return {

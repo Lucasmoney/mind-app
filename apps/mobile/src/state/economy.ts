@@ -8,6 +8,8 @@ import {
   creditReward,
   generateDailyMissions,
   generateWeeklyMissions,
+  isWatchActivity,
+  isYoutubeRestrictedActivity,
   spendCoins,
   type EconomyErrorReason,
   type EconomyState,
@@ -29,6 +31,7 @@ import { mindStorage } from '@/data/local/storage';
 import { todayKey, uid, weekKey } from '@/lib/format';
 import { DEFAULT_PERSONAL_REWARDS } from '@/data/demo/rpg';
 import { CHALLENGES } from '@mind/core';
+import { pushIndependentReward, pushMissionClaim } from '@/services/syncBridge';
 import { useProfileStore } from './profile';
 
 const LOCAL_USER = 'local';
@@ -95,6 +98,13 @@ interface EconomyStore {
   equipItem: (itemId: string, slot: EquipmentSlot) => void;
   activatePet: (petId: string) => void;
   addEvidence: (categoryId: string, kind: LearningEvidenceKind, sourceId: string) => void;
+  applyRemoteBalance: (balance: { xp: number; coins: number }) => void;
+  reconcileRemoteEconomy: (data: {
+    xp: number;
+    coins: number;
+    ledger?: LedgerEntry[];
+    missions?: Mission[];
+  }) => void;
   resetEconomy: () => void;
 }
 
@@ -107,9 +117,6 @@ const EVIDENCE_BY_ACTIVITY: Partial<Record<RewardActivity, LearningEvidenceKind>
 };
 
 const MISSION_METRIC_BY_ACTIVITY: Partial<Record<RewardActivity, MissionMetric>> = {
-  watch_educational: 'watch_educational',
-  watch_documentary: 'watch_documentary',
-  watch_philosophy: 'watch_educational',
   note: 'note',
   mindmap: 'mindmap',
   quiz: 'quiz',
@@ -201,6 +208,14 @@ export const useEconomyStore = create<EconomyStore>()(
       },
 
       award: (input) => {
+        if (isWatchActivity(input.activity) || isYoutubeRestrictedActivity(String(input.activity))) {
+          return {
+            ok: false,
+            reason: 'youtube_policy_restricted',
+            message:
+              'Pelas políticas do YouTube, assistir ou interagir com vídeos não gera XP nem moedas. Conclua anotações, mapas mentais, quizzes, ações práticas ou missões pessoais do MIND.',
+          };
+        }
         const occurredAt = input.occurredAt ?? new Date().toISOString();
         const event: RewardEvent = {
           id: uid('reward'),
@@ -251,6 +266,12 @@ export const useEconomyStore = create<EconomyStore>()(
           missions,
         });
 
+        if (input.contentId) {
+          void pushIndependentReward(input.activity, input.contentId, (balance) =>
+            get().applyRemoteBalance(balance),
+          );
+        }
+
         return {
           ok: true,
           granted: result.granted,
@@ -289,6 +310,7 @@ export const useEconomyStore = create<EconomyStore>()(
             ...get().ledger,
           ]),
         });
+        void pushMissionClaim(missionId, (balance) => get().applyRemoteBalance(balance));
         return { ok: true, granted: grant.granted };
       },
 
@@ -460,6 +482,38 @@ export const useEconomyStore = create<EconomyStore>()(
             { id: uid('evidence'), categoryId, kind, sourceId, createdAt: new Date().toISOString() },
             ...get().evidence,
           ],
+        }),
+
+      applyRemoteBalance: (balance) =>
+        set((state) => ({
+          economy: {
+            ...state.economy,
+            xp: balance.xp,
+            coins: balance.coins,
+          },
+        })),
+
+      reconcileRemoteEconomy: (data) =>
+        set((state) => {
+          const byId = new Map<string, LedgerEntry>();
+          for (const entry of data.ledger ?? []) byId.set(entry.id, entry);
+          for (const entry of state.ledger) {
+            if (!byId.has(entry.id)) byId.set(entry.id, entry);
+          }
+
+          const missionById = new Map<string, Mission>();
+          for (const m of state.missions) missionById.set(m.id, m);
+          for (const m of data.missions ?? []) missionById.set(m.id, m);
+
+          return {
+            economy: {
+              ...state.economy,
+              xp: data.xp,
+              coins: data.coins,
+            },
+            ledger: capLedger([...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+            missions: [...missionById.values()],
+          };
         }),
 
       resetEconomy: () =>

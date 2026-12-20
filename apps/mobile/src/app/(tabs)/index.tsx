@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { Play, Search, SlidersHorizontal } from 'lucide-react-native';
+import { Link2, Play, Search, SlidersHorizontal, Tv } from 'lucide-react-native';
 import { colors, fonts, radius, space } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -13,15 +13,27 @@ import { ProgressBar } from '@/components/ui/ProgressBar';
 import { Loader } from '@/components/ui/Loader';
 import { Notice } from '@/components/ui/Notice';
 import { MindMark } from '@/components/ui/Logo';
-import { Artwork } from '@/components/content/Artwork';
+import { Thumbnail } from '@/components/content/Thumbnail';
 import { VideoRow } from '@/components/content/VideoCards';
-import { HOME_CHIPS, VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
+import { VIDEO_BY_ID, categoryLabel } from '@/data/demo/catalog';
 import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useHomeDiscoveries } from '@/features/content/useHomeDiscoveries';
 import { useContentStore } from '@/state/content';
+import { useVideosStore } from '@/state/videos';
 import { formatDuration } from '@/lib/format';
+
+const DISCOVERY_SECTIONS = [
+  { id: 'recommended', label: 'Recomendados' },
+  { id: 'philosophy', label: 'Filosofia' },
+  { id: 'science', label: 'Ciência' },
+  { id: 'psychology', label: 'Psicologia' },
+  { id: 'history', label: 'História' },
+  { id: 'technology', label: 'Tecnologia' },
+  { id: 'documentary', label: 'Documentários' },
+  { id: 'education', label: 'Aprendizado' },
+];
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -31,9 +43,11 @@ export default function HomeScreen() {
   const progress = useLibraryStore((state) => state.progress);
   const savedVideos = useLibraryStore((state) => state.savedVideos);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
+  const recentVideos = useVideosStore((state) => state.videos);
   const contentVideos = useContentStore((state) => state.videos);
-  const discoveries = useHomeDiscoveries(6);
-  const [chip, setChip] = useState('all');
+  const [chip, setChip] = useState('recommended');
+
+  const discoveries = useHomeDiscoveries(6, chip === 'recommended' ? undefined : chip);
 
   useEffect(() => {
     ensureMissions();
@@ -45,20 +59,12 @@ export default function HomeScreen() {
         .filter((entry) => !entry.completed && entry.positionSeconds > 5)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
         .flatMap((entry) => {
-          const video = contentVideos[entry.videoId] ?? VIDEO_BY_ID[entry.videoId];
+          const video = recentVideos[entry.videoId] ?? contentVideos[entry.videoId] ?? VIDEO_BY_ID[entry.videoId];
           return video ? [{ entry, video }] : [];
         })
         .slice(0, 3),
-    [progress, contentVideos],
+    [progress, recentVideos, contentVideos],
   );
-
-  const filtered = useMemo(() => {
-    if (chip === 'all') return discoveries.items;
-    if (chip === 'knowledge') {
-      return discoveries.items.filter((video) => !['entertainment', 'gameplay', 'music'].includes(video.kind));
-    }
-    return discoveries.items.filter((video) => video.categoryIds.includes(chip));
-  }, [discoveries.items, chip]);
 
   return (
     <Screen contentStyle={{ paddingHorizontal: 0 }}>
@@ -82,10 +88,33 @@ export default function HomeScreen() {
           </Text>
           <SlidersHorizontal size={15} color={colors.textMuted} strokeWidth={1.5} />
         </Pressable>
+
+        <View style={styles.quietLinks}>
+          <Pressable
+            onPress={() => router.push('/my-channels')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.quietLink, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Tv size={13} color={colors.textSecondary} strokeWidth={1.5} />
+            <Text variant="caption" color={colors.textSecondary}>Meus canais</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/youtube-connect')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.quietLink, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Link2 size={13} color={colors.textMuted} strokeWidth={1.5} />
+            <Text variant="caption" color={colors.textMuted}>Conectar YouTube</Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={{ marginTop: 14 }}>
-        <ChipRow options={HOME_CHIPS.slice(1)} selectedId={chip} onSelect={setChip} showAll />
+        <ChipRow
+          options={DISCOVERY_SECTIONS}
+          selectedId={chip}
+          onSelect={setChip}
+        />
       </View>
 
       <View style={styles.hero}>
@@ -119,10 +148,12 @@ export default function HomeScreen() {
               >
                 <View style={styles.continueRow}>
                   <View style={styles.continueThumb}>
-                    <Artwork seed={`${video.id}:${video.categoryIds[0]}`} height={62} quiet />
-                    <View style={styles.durationPill}>
-                      <Text style={{ fontFamily: fonts.medium, fontSize: 9 }}>{formatDuration(video.durationSeconds)}</Text>
-                    </View>
+                    <Thumbnail video={video} height={62} quiet />
+                    {video.durationSeconds > 0 ? (
+                      <View style={styles.durationPill}>
+                        <Text style={{ fontFamily: fonts.medium, fontSize: 9 }}>{formatDuration(video.durationSeconds)}</Text>
+                      </View>
+                    ) : null}
                     <View style={styles.continueTrack}>
                       <View
                         style={[
@@ -137,7 +168,8 @@ export default function HomeScreen() {
                       {video.title}
                     </Text>
                     <Text variant="caption" color={colors.textMuted}>
-                      {video.channelName} · {categoryLabel(video.categoryIds[0] ?? '')}
+                      {video.channelName}
+                      {video.categoryIds[0] ? ` · ${categoryLabel(video.categoryIds[0])}` : ''}
                     </Text>
                     <ProgressBar
                       progress={entry.positionSeconds / entry.durationSeconds}
@@ -162,44 +194,70 @@ export default function HomeScreen() {
           Poucas escolhas, nenhum feed infinito
           {discoveries.source === 'youtube'
             ? ' · resultados oficiais do YouTube'
-            : discoveries.source === 'youtube_public'
-              ? ' · vídeos reais do YouTube (canais acompanhados)'
+            : discoveries.source === 'catalog'
+              ? ' · catálogo sincronizado'
               : ' · conteúdo de demonstração'}
         </Text>
-        {discoveries.source === 'youtube_public' && discoveries.setupRequired ? (
-          <Text variant="caption" color={colors.textMuted} style={{ marginTop: 4 }}>
-            Feeds públicos dos canais acompanhados. Busca completa no YouTube: configure {discoveries.setupRequired.envVar} no servidor.
-          </Text>
-        ) : null}
-        {discoveries.setupRequired && discoveries.source !== 'youtube_public' && discoveries.source !== 'youtube' ? (
+
+        {discoveries.quotaExceeded ? (
           <View style={{ marginTop: 10 }}>
             <Notice
-              title="YouTube não conectado"
+              tone="attention"
+              title="Cota diária do YouTube esgotada"
+              body="A busca na YouTube Data API volta após a renovação diária. Seus vídeos salvos e notas continuam disponíveis."
+            />
+          </View>
+        ) : null}
+
+        {!discoveries.quotaExceeded && discoveries.setupRequired && discoveries.source !== 'youtube' && discoveries.source !== 'catalog' ? (
+          <View style={{ marginTop: 10 }}>
+            <Notice
+              title={discoveries.source === 'offline' ? 'API do MIND não configurada' : 'YouTube não conectado no servidor'}
               body={`${discoveries.setupRequired.hint} Variável: ${discoveries.setupRequired.envVar}.`}
             />
           </View>
         ) : null}
-        {discoveries.error ? (
+
+        {!discoveries.quotaExceeded && discoveries.error ? (
           <View style={{ marginTop: 10 }}>
             <Notice
               title="Não foi possível buscar agora"
-              body={`${discoveries.error}${discoveries.source === 'demo' ? ' Exibindo demonstração.' : ''}`}
+              body={`${discoveries.error}${discoveries.source === 'demo' ? ' Exibindo catálogo de demonstração.' : ''}`}
             />
           </View>
         ) : null}
-        {discoveries.loading && filtered.length === 0 ? <Loader label="Buscando conteúdos…" /> : null}
+
+        {discoveries.loading && discoveries.items.length === 0 ? <Loader label="Carregando descobertas…" /> : null}
+
         <View style={{ marginTop: 6 }}>
-          {filtered.map((video) => (
+          {discoveries.items.map((video) => (
             <VideoRow
               key={video.id}
               video={video}
+              progress={
+                progress[video.id] && progress[video.id]!.durationSeconds > 0
+                  ? progress[video.id]!.positionSeconds / progress[video.id]!.durationSeconds
+                  : undefined
+              }
               saved={savedVideos.some((entry) => entry.videoId === video.id)}
               onToggleSave={() => toggleSaved(video.id)}
               onPress={() => router.push({ pathname: '/player/[id]', params: { id: video.id } })}
             />
           ))}
         </View>
-        {filtered.length === 0 ? (
+
+        {discoveries.hasMore ? (
+          <Button
+            label={discoveries.loadingMore ? 'Carregando…' : 'Carregar mais'}
+            variant="secondary"
+            size="sm"
+            disabled={discoveries.loadingMore}
+            onPress={discoveries.loadMore}
+            style={{ marginTop: 12 }}
+          />
+        ) : null}
+
+        {!discoveries.loading && discoveries.items.length === 0 ? (
           <Text variant="small" color={colors.textMuted} style={{ marginTop: 16 }}>
             Nada nesta categoria com os filtros atuais. Ajuste suas preferências em Perfil → Configurações.
           </Text>
@@ -223,11 +281,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     gap: 10,
   },
+  quietLinks: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  quietLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
   hero: {
     alignItems: 'center',
     paddingHorizontal: layoutPadding,
-    paddingTop: 46,
-    paddingBottom: 40,
+    paddingTop: 40,
+    paddingBottom: 34,
   },
   section: {
     paddingHorizontal: layoutPadding,

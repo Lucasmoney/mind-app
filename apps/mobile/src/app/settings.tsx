@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ChevronRight,
   KeyRound,
+  RefreshCw,
   Shield,
 } from 'lucide-react-native';
 import type { RecommendationMix } from '@mind/core';
@@ -31,6 +32,14 @@ import { useUiStore } from '@/state/ui';
 import { clearLocalData } from '@/data/local/storage';
 import { API_URL, clearSessionTokens, isApiConfigured } from '@/services/apiClient';
 import { cancelReminders, scheduleDailyReminder } from '@/services/reminders';
+import { fetchAiProvidersStatus, type AiProvidersStatus } from '@/features/ai/service';
+import { syncAll } from '@/services/syncService';
+import {
+  CURRENT_APP_VERSION,
+  GITHUB_REPO,
+  checkLatestRelease,
+  downloadAndInstallApk,
+} from '@/services/githubUpdater';
 
 const MIXES: { id: string; label: string; mix: RecommendationMix }[] = [
   { id: 'balanced', label: 'Equilibrado 65/25/10', mix: { knowledge: 65, discovery: 25, entertainment: 10 } },
@@ -94,11 +103,32 @@ export default function SettingsScreen() {
   const library = useLibraryStore();
   const music = useMusicStore();
   const sessionUser = useSessionStore((state) => state.user);
+  const sessionStatus = useSessionStore((state) => state.status);
   const logout = useSessionStore((state) => state.logout);
   const showToast = useUiStore((state) => state.showToast);
 
   const [sheet, setSheet] = useState<'favorites' | 'hidden' | null>(null);
   const [keyword, setKeyword] = useState('');
+  const [aiStatus, setAiStatus] = useState<AiProvidersStatus | null>(null);
+  const [aiStatusNote, setAiStatusNote] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  const loadAiStatus = useCallback(async () => {
+    setAiLoading(true);
+    const res = await fetchAiProvidersStatus();
+    setAiLoading(false);
+    if (res.ok) {
+      setAiStatus(res.value);
+      setAiStatusNote(null);
+    } else {
+      setAiStatus(null);
+      setAiStatusNote(res.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAiStatus();
+  }, [loadAiStatus, sessionStatus]);
 
   const level = levelFromXp(economy.economy.xp);
 
@@ -362,26 +392,110 @@ export default function SettingsScreen() {
         </View>
       </Section>
 
-      <Section title="MIND AI">
-        <View style={{ gap: 8, paddingVertical: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <KeyRound size={14} color={isApiConfigured ? colors.textSecondary : colors.textMuted} />
-            <Text variant="small">{isApiConfigured ? 'Backend configurado' : 'Provedor de IA não configurado'}</Text>
+      <Section title="INTEGRAÇÕES E IA">
+        <LinkRow
+          label="Conectar minha conta do YouTube"
+          value="OAuth"
+          onPress={() => router.push('/youtube-connect' as never)}
+        />
+        <LinkRow
+          label="Meus canais"
+          value="inscrições"
+          onPress={() => router.push('/my-channels' as never)}
+        />
+        {sessionStatus === 'signed_in' && isApiConfigured ? (
+          <LinkRow
+            label="Sincronizar biblioteca e progresso"
+            value="agora"
+            onPress={() => {
+              void syncAll().then(() => showToast('Sincronização concluída.'));
+            }}
+          />
+        ) : null}
+        <View style={{ gap: 8, paddingVertical: 12 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+              <KeyRound size={14} color={aiStatus?.configured ? colors.positive : colors.textMuted} />
+              <Text variant="small">
+                {aiLoading
+                  ? 'Consultando provedores de IA…'
+                  : aiStatus?.activeProvider
+                    ? `IA ativa: ${aiStatus.activeProvider.id} (${aiStatus.activeProvider.model})`
+                    : aiStatus && !aiStatus.configured
+                      ? 'Nenhum provedor de IA ativo no servidor'
+                      : isApiConfigured
+                        ? 'Backend configurado'
+                        : 'Modo offline / local'}
+              </Text>
+            </View>
+            {isApiConfigured && sessionStatus === 'signed_in' ? (
+              <Pressable onPress={() => void loadAiStatus()} hitSlop={8} accessibilityLabel="Atualizar status de IA">
+                <RefreshCw size={14} color={colors.textMuted} strokeWidth={1.5} />
+              </Pressable>
+            ) : null}
           </View>
-          <Text variant="caption" color={colors.textMuted}>
-            Chaves de API ficam apenas no servidor (services/api/.env), nunca no aplicativo. Sem provedor, o resumo local
-            extrativo continua disponível e sempre aparece rotulado.
-          </Text>
+
+          {aiStatus ? (
+            <View style={{ gap: 6 }}>
+              <Text variant="caption" color={colors.textMuted}>
+                Provedores configurados:{' '}
+                {aiStatus.providers.filter((p) => p.configured).map((p) => `${p.id} (${p.model})`).join(' · ') || 'nenhum'}
+              </Text>
+              <Text variant="caption" color={colors.textMuted}>
+                Uso hoje: {aiStatus.usage.today.requests} requisições ·{' '}
+                {aiStatus.usage.today.inputTokens + aiStatus.usage.today.outputTokens} tokens
+              </Text>
+              {aiStatus.setupRequired ? (
+                <Text variant="caption" color={colors.textMuted}>
+                  {aiStatus.setupRequired.hint}
+                </Text>
+              ) : null}
+            </View>
+          ) : (
+            <Text variant="caption" color={colors.textMuted}>
+              {aiStatusNote ??
+                'Chaves de API ficam apenas no servidor (services/api/.env), nunca no aplicativo. Sem provedor ou offline, o modo local analisa transcrições e metadados de forma transparente.'}
+            </Text>
+          )}
         </View>
       </Section>
 
       <Section title="ATUALIZAÇÕES">
         <UpdatesSection />
+        <LinkRow
+          label="Verificar atualização no GitHub"
+          value={`v${CURRENT_APP_VERSION}`}
+          onPress={() => {
+            showToast('Verificando GitHub Releases…');
+            void checkLatestRelease().then((res) => {
+              if (res.status === 'update_available' && res.release) {
+                Alert.alert(
+                  `Nova versão ${res.release.tagName}`,
+                  res.release.notes.slice(0, 260),
+                  [
+                    { text: 'Depois', style: 'cancel' },
+                    {
+                      text: 'Baixar e instalar',
+                      onPress: () => {
+                        void downloadAndInstallApk(res.release!).then((r) => showToast(r.message));
+                      },
+                    },
+                  ],
+                );
+              } else {
+                showToast(res.message ?? `Você já está na v${CURRENT_APP_VERSION}.`);
+              }
+            });
+          }}
+        />
+        <Text variant="caption" color={colors.textMuted} style={{ paddingVertical: 8 }}>
+          Repositório: {GITHUB_REPO} · Atualizações automáticas ao abrir o app.
+        </Text>
       </Section>
 
       <Section title="SOBRE">
         <View style={{ gap: 6, paddingVertical: 8 }}>
-          <Text variant="small">MIND 0.1.0</Text>
+          <Text variant="small">MIND {CURRENT_APP_VERSION}</Text>
           <Text variant="caption" color={colors.textMuted}>Menos distrações. Mais conhecimento. Mais ação.</Text>
           <Text variant="caption" color={colors.textMuted}>
             Conteúdo de demonstração. O MIND não substitui orientação médica, psicológica, jurídica ou financeira.

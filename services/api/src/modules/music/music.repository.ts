@@ -65,6 +65,30 @@ export function createMusicRepository(prisma: PrismaClient) {
     removeItem(itemId: string) {
       return prisma.playlistItem.delete({ where: { id: itemId } });
     },
+
+    listReferences(userId: string) {
+      return prisma.musicReference.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+      });
+    },
+    findReference(id: string) {
+      return prisma.musicReference.findUnique({ where: { id } });
+    },
+    createReference(userId: string, data: { title: string; artist?: string; url: string }) {
+      return prisma.musicReference.create({
+        data: {
+          userId,
+          title: data.title,
+          ...(data.artist ? { artist: data.artist } : {}),
+          url: data.url,
+          source: 'external_youtube_music',
+        },
+      });
+    },
+    deleteReference(id: string) {
+      return prisma.musicReference.delete({ where: { id } });
+    },
   };
 }
 

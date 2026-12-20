@@ -7,7 +7,7 @@ import { colors, radius } from '@/design/tokens';
 import { Button } from '@/components/ui/Button';
 import { Field } from '@/components/ui/Field';
 import { Text } from '@/components/ui/Text';
-import { aiQuiz } from './service';
+import { aiQuiz, type AiVideoContext } from './service';
 import { AiErrorNotice } from './AiErrorNotice';
 import { DEMO_QUIZZES } from '@/data/demo/catalog';
 import { useLibraryStore } from '@/state/library';
@@ -18,16 +18,17 @@ import { uid } from '@/lib/format';
 interface Props {
   videoId: string;
   categoryId?: string;
-  transcript: Transcript;
+  transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function QuizPanel({ videoId, categoryId, transcript }: Props) {
+export function QuizPanel({ videoId, categoryId, transcript, video }: Props) {
   const [quiz, setQuiz] = useState<Quiz | null>(null);
   const [answers, setAnswers] = useState<Record<string, QuizAnswer>>({});
   const [result, setResult] = useState<QuizResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
-  const [localMode, setLocalMode] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const saveQuiz = useLibraryStore((state) => state.saveQuiz);
   const recordAttempt = useLibraryStore((state) => state.recordAttempt);
   const award = useEconomyStore((state) => state.award);
@@ -39,13 +40,13 @@ export function QuizPanel({ videoId, categoryId, transcript }: Props) {
     setQuiz(demo);
     setAnswers({});
     setResult(null);
-    setLocalMode(false);
+    setNotice(null);
   };
 
   const generate = async () => {
     setLoading(true);
     setError(null);
-    const outcome = await aiQuiz(transcript);
+    const outcome = await aiQuiz(transcript, videoId, video);
     setLoading(false);
     if (!outcome.ok) {
       setError(outcome.error);
@@ -59,7 +60,7 @@ export function QuizPanel({ videoId, categoryId, transcript }: Props) {
       createdAt: new Date().toISOString(),
       source: outcome.mode === 'api' ? 'ai' : 'local',
     });
-    setLocalMode(outcome.mode === 'local_extractive');
+    setNotice(outcome.grounding === 'metadata_only' || outcome.mode === 'local_extractive' ? outcome.notice : null);
     setAnswers({});
     setResult(null);
   };
@@ -102,9 +103,9 @@ export function QuizPanel({ videoId, categoryId, transcript }: Props) {
         {demo ? <Button label="Usar quiz de demonstração" size="sm" variant="secondary" onPress={loadDemo} /> : null}
       </View>
 
-      {localMode ? (
+      {notice ? (
         <Text variant="caption" color={colors.textMuted}>
-          Quiz gerado no modo local extrativo: perguntas abertas, sem modelo generativo.
+          {notice}
         </Text>
       ) : null}
 

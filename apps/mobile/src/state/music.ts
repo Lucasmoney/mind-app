@@ -1,18 +1,38 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Playlist } from '@mind/core';
+import type { MusicReference as CoreMusicReference, Playlist } from '@mind/core';
 import { mindStorage } from '@/data/local/storage';
 import { SYSTEM_PLAYLISTS } from '@/data/demo/music';
 import { uid } from '@/lib/format';
+import { deleteMusicReferenceRemote, pushMusicReference } from '@/services/syncBridge';
 
 type RepeatMode = 'off' | 'one' | 'all';
 
-export interface MusicReference {
-  id: string;
-  title: string;
-  artist?: string;
-  url: string;
-  addedAt: string;
+export type MusicReference = CoreMusicReference;
+
+const YOUTUBE_MUSIC_HOSTS = new Set([
+  'music.youtube.com',
+  'www.youtube.com',
+  'youtube.com',
+  'm.youtube.com',
+]);
+
+export function normalizeYoutubeMusicUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'youtu.be' && parsed.pathname.length > 1) {
+      return `https://music.youtube.com/watch?v=${parsed.pathname.slice(1)}`;
+    }
+    if (!YOUTUBE_MUSIC_HOSTS.has(host)) return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 interface MusicStore {
@@ -34,6 +54,9 @@ interface MusicStore {
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   addReference: (input: { title: string; artist?: string; url: string }) => boolean;
   removeReference: (id: string) => void;
+  moveReferenceUp: (id: string) => void;
+  replaceReference: (localId: string, remote: MusicReference) => void;
+  mergeRemoteReferences: (remote: MusicReference[]) => void;
   setRepeat: (mode: RepeatMode) => void;
   toggleShuffle: () => void;
   resetMusic: () => void;
@@ -148,33 +171,66 @@ export const useMusicStore = create<MusicStore>()(
       toggleShuffle: () => set({ shuffle: !get().shuffle }),
 
       addReference: (input) => {
-        const url = input.url.trim();
-        let valid = false;
-        try {
-          const parsed = new URL(url);
-          valid =
-            ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'].includes(parsed.hostname) &&
-            (parsed.protocol === 'https:' || parsed.protocol === 'http:');
-        } catch {
-          valid = false;
-        }
-        if (!valid) return false;
+        const normalizedUrl = normalizeYoutubeMusicUrl(input.url);
+        if (!normalizedUrl) return false;
+        const title = input.title.trim() || 'Referência musical';
+        const artist = input.artist?.trim();
+        const localRef: MusicReference = {
+          id: uid('music-ref'),
+          title,
+          ...(artist ? { artist } : {}),
+          url: normalizedUrl,
+          source: 'external_youtube_music',
+          createdAt: new Date().toISOString(),
+        };
         set({
-          references: [
-            {
-              id: uid('music-ref'),
-              title: input.title.trim() || 'Referência musical',
-              ...(input.artist?.trim() ? { artist: input.artist.trim() } : {}),
-              url,
-              addedAt: new Date().toISOString(),
-            },
-            ...get().references,
-          ],
+          references: [localRef, ...get().references],
         });
+        void pushMusicReference(
+          { title, ...(artist ? { artist } : {}), url: normalizedUrl },
+          (remote) => get().replaceReference(localRef.id, remote),
+        );
         return true;
       },
 
-      removeReference: (id) => set({ references: get().references.filter((item) => item.id !== id) }),
+      removeReference: (id) => {
+        set({ references: get().references.filter((item) => item.id !== id) });
+        void deleteMusicReferenceRemote(id);
+      },
+
+      moveReferenceUp: (id) =>
+        set((state) => {
+          const idx = state.references.findIndex((item) => item.id === id);
+          if (idx <= 0) return state;
+          const next = [...state.references];
+          const [item] = next.splice(idx, 1);
+          if (!item) return state;
+          next.splice(idx - 1, 0, item);
+          return { references: next };
+        }),
+
+      replaceReference: (localId, remote) =>
+        set((state) => ({
+          references: state.references.map((item) => (item.id === localId ? remote : item)),
+        })),
+
+      mergeRemoteReferences: (remote) =>
+        set((state) => {
+          const byKey = new Map<string, MusicReference>();
+          for (const item of remote) byKey.set(item.id, item);
+          for (const local of state.references) {
+            const migrated: MusicReference = {
+              ...local,
+              source: 'external_youtube_music',
+              createdAt: local.createdAt ?? (local as unknown as { addedAt?: string }).addedAt ?? new Date().toISOString(),
+            };
+            const dupRemote = remote.find((r) => r.url === migrated.url && r.title === migrated.title);
+            if (!dupRemote && !byKey.has(migrated.id)) {
+              byKey.set(migrated.id, migrated);
+            }
+          }
+          return { references: [...byKey.values()] };
+        }),
 
       resetMusic: () => set({ ...initial }),
     }),

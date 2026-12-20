@@ -1,3 +1,4 @@
+import type { MusicReference as CoreMusicReference } from '@mind/core';
 import { conflict, notFound } from '../../lib/errors.js';
 import { requireOwned } from '../../lib/ownership.js';
 import { isUniqueViolation } from '../knowledge/evidence.js';
@@ -5,8 +6,9 @@ import type { MusicRepository } from './music.repository.js';
 
 /**
  * Music catalog rules (docs/INTEGRATIONS.md §2):
- * only local, licensed or user files. There is no YouTube Music API and the
- * MIND never pretends to stream from one.
+ * only local, licensed or user files for in-app playback. There is no YouTube
+ * Music streaming API; users may save external HTTPS references to open in
+ * YouTube Music (`source: 'external_youtube_music'`).
  */
 
 export function toCoreTrack(row: {
@@ -28,6 +30,24 @@ export function toCoreTrack(row: {
     artworkSeed: row.artworkSeed,
     audioUri: row.audioUri,
     source: row.source,
+  };
+}
+
+export function toCoreMusicReference(row: {
+  id: string;
+  title: string;
+  artist: string | null;
+  url: string;
+  source: 'external_youtube_music';
+  createdAt: Date;
+}): CoreMusicReference {
+  return {
+    id: row.id,
+    title: row.title,
+    ...(row.artist ? { artist: row.artist } : {}),
+    url: row.url,
+    source: row.source,
+    createdAt: row.createdAt.toISOString(),
   };
 }
 
@@ -102,6 +122,25 @@ export function createMusicService(repository: MusicRepository) {
       const item = await repository.findItem(playlistId, itemId);
       if (!item) throw notFound('Faixa da playlist');
       await repository.removeItem(itemId);
+      return { deleted: true };
+    },
+
+    async listReferences(userId: string) {
+      const rows = await repository.listReferences(userId);
+      return {
+        items: rows.map(toCoreMusicReference),
+        total: rows.length,
+      };
+    },
+
+    async saveReference(userId: string, input: { title: string; artist?: string; url: string }) {
+      const row = await repository.createReference(userId, input);
+      return toCoreMusicReference(row);
+    },
+
+    async deleteReference(userId: string, id: string) {
+      requireOwned(await repository.findReference(id), userId, 'Referência musical');
+      await repository.deleteReference(id);
       return { deleted: true };
     },
   };

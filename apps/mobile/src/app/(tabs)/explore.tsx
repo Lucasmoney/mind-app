@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { Plus, Search, SlidersHorizontal, X } from 'lucide-react-native';
+import { Link2, Plus, Search, SlidersHorizontal, Tv, X } from 'lucide-react-native';
+import { recommend } from '@mind/core';
 import { colors, radius, space } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -13,14 +14,33 @@ import { VideoPoster, VideoRow } from '@/components/content/VideoCards';
 import { Sheet } from '@/components/ui/Sheet';
 import { SwitchRow } from '@/components/ui/SwitchRow';
 import { Notice } from '@/components/ui/Notice';
+import { Loader } from '@/components/ui/Loader';
 import { Button } from '@/components/ui/Button';
 import { CATEGORIES, CHANNELS, VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
-import { useVideoSearch } from '@/features/content/useVideoSearch';
-import { categorySearchTerm } from '@/data/content/categoryQueries';
-import { recommend } from '@mind/core';
+import { useSessionStore } from '@/state/session';
+import { useVideosStore } from '@/state/videos';
+import { isApiConfigured } from '@/services/apiClient';
+import {
+  isQuotaExceededError,
+  youtubeService,
+  type MindVideo,
+  type VideoDuration,
+  type YoutubeSetupRequired,
+} from '@/services/youtubeService';
+
+const EXPLORE_SECTIONS = [
+  { id: 'recommended', label: 'Recomendados' },
+  { id: 'philosophy', label: 'Filosofia' },
+  { id: 'science', label: 'Ciência' },
+  { id: 'psychology', label: 'Psicologia' },
+  { id: 'history', label: 'História' },
+  { id: 'technology', label: 'Tecnologia' },
+  { id: 'documentary', label: 'Documentários' },
+  { id: 'education', label: 'Aprendizado' },
+];
 
 const KINDS = [
   { id: 'all', label: 'Todos' },
@@ -36,12 +56,24 @@ const KINDS = [
   { id: 'music', label: 'Música' },
 ];
 
-const DURATIONS = [
+const DURATIONS: { id: VideoDuration; label: string }[] = [
   { id: 'any', label: 'Qualquer duração' },
-  { id: 'short', label: 'Até 10 min' },
-  { id: 'medium', label: '10–30 min' },
-  { id: 'long', label: 'Mais de 30 min' },
+  { id: 'short', label: 'Até 4 min' },
+  { id: 'medium', label: '4–20 min' },
+  { id: 'long', label: 'Mais de 20 min' },
 ];
+
+const INITIAL_EXPLORE_LIMIT = 8;
+const MAX_EXPLORE_LIMIT = 20;
+
+function dedupeVideos(items: MindVideo[]): MindVideo[] {
+  const seen = new Set<string>();
+  return items.filter((video) => {
+    if (seen.has(video.id)) return false;
+    seen.add(video.id);
+    return true;
+  });
+}
 
 export default function ExploreScreen() {
   const router = useRouter();
@@ -57,39 +89,202 @@ export default function ExploreScreen() {
   const savedVideos = useLibraryStore((state) => state.savedVideos);
   const progress = useLibraryStore((state) => state.progress);
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
+  const sessionStatus = useSessionStore((state) => state.status);
+  const rememberVideos = useVideosStore((state) => state.rememberVideos);
 
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState('all');
+  const [section, setSection] = useState('recommended');
   const [kind, setKind] = useState('all');
-  const [duration, setDuration] = useState('any');
+  const [duration, setDuration] = useState<VideoDuration>('any');
   const [panel, setPanel] = useState(false);
   const [keyword, setKeyword] = useState('');
 
-  const activeCategory = category !== 'all' ? category : (preferences.favoriteCategoryIds[0] ?? 'philosophy');
-  const effectiveQuery = query.trim() || categorySearchTerm(activeCategory);
+  const [exploreLimit, setExploreLimit] = useState(INITIAL_EXPLORE_LIMIT);
+  const [items, setItems] = useState<MindVideo[]>([]);
+  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
+  const [exploreHasMore, setExploreHasMore] = useState(false);
+  const [source, setSource] = useState<'youtube' | 'catalog' | 'demo' | 'offline'>('offline');
+  const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string>();
 
-  const search = useVideoSearch({
-    q: effectiveQuery,
-    duration: duration === 'short' ? 'short' : duration === 'medium' ? 'medium' : duration === 'long' ? 'long' : 'any',
-    limit: 12,
-  });
+  const requestSeq = useRef(0);
+  const trimmedQuery = query.trim();
+  const isSearchMode = trimmedQuery.length >= 2;
+  const activeCategoryId = section === 'recommended' ? undefined : section;
+
+  useEffect(() => {
+    setExploreLimit(INITIAL_EXPLORE_LIMIT);
+    setNextPageToken(null);
+  }, [section, trimmedQuery, duration]);
 
   const demoCategoryItems = useMemo(
     () =>
       VIDEOS.filter((video) => {
-        if (activeCategory !== 'all' && !video.categoryIds.includes(activeCategory)) return false;
-        if (duration === 'short' && video.durationSeconds > 600) return false;
-        if (duration === 'medium' && (video.durationSeconds < 600 || video.durationSeconds > 1800)) return false;
-        if (duration === 'long' && video.durationSeconds < 1800) return false;
+        if (activeCategoryId) {
+          const matchesCat =
+            activeCategoryId === 'documentary'
+              ? video.categoryIds.includes('documentary') || video.categoryIds.includes('documentaries')
+              : video.categoryIds.includes(activeCategoryId);
+          if (!matchesCat) return false;
+        }
+        if (trimmedQuery) {
+          const hay = `${video.title} ${video.channelName} ${video.description}`.toLocaleLowerCase();
+          if (!hay.includes(trimmedQuery.toLocaleLowerCase())) return false;
+        }
+        if (duration === 'short' && video.durationSeconds > 240) return false;
+        if (duration === 'medium' && (video.durationSeconds < 240 || video.durationSeconds > 1200)) return false;
+        if (duration === 'long' && video.durationSeconds < 1200) return false;
         return true;
       }),
-    [activeCategory, duration],
+    [activeCategoryId, trimmedQuery, duration],
   );
 
+  const loadExplore = useCallback(
+    async (limit: number, isMore = false) => {
+      if (!isApiConfigured) {
+        setItems(demoCategoryItems);
+        setSource('offline');
+        setExploreHasMore(false);
+        setNextPageToken(null);
+        setQuotaExceeded(false);
+        setError(undefined);
+        setSetupRequired({
+          integration: 'api',
+          envVar: 'EXPO_PUBLIC_API_URL',
+          hint: 'Configure EXPO_PUBLIC_API_URL para carregar descobertas reais do YouTube via GET /v1/videos/explore.',
+        });
+        return;
+      }
+
+      const seq = ++requestSeq.current;
+      if (isMore) setLoadingMore(true);
+      else setLoading(true);
+      setError(undefined);
+      setQuotaExceeded(false);
+
+      try {
+        const response = await youtubeService.exploreVideos({
+          ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
+          limit,
+        });
+        if (seq !== requestSeq.current) return;
+
+        setSource(response.source);
+        setSetupRequired(response.setupRequired);
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+        setNextPageToken(response.nextPageToken);
+        setExploreHasMore(
+          Boolean(response.hasMore) ||
+            (response.searchEnabled && limit < MAX_EXPLORE_LIMIT && response.items.length >= limit),
+        );
+
+        if (response.items.length > 0) {
+          rememberVideos(response.items);
+          setItems(response.items);
+        } else if (response.source === 'demo' || !response.searchEnabled) {
+          setItems(demoCategoryItems);
+        } else {
+          setItems([]);
+        }
+      } catch (caught) {
+        if (seq !== requestSeq.current) return;
+        if (isQuotaExceededError(caught)) {
+          setQuotaExceeded(true);
+          setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
+        } else {
+          setError(caught instanceof Error ? caught.message : 'Não foi possível carregar descobertas.');
+        }
+        setItems(demoCategoryItems);
+        setSource('demo');
+        setExploreHasMore(false);
+      } finally {
+        if (seq === requestSeq.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [activeCategoryId, demoCategoryItems, rememberVideos],
+  );
+
+  const loadSearch = useCallback(
+    async (pageToken?: string, append = false) => {
+      if (!isApiConfigured) {
+        setItems(demoCategoryItems);
+        setSource('offline');
+        setNextPageToken(null);
+        setExploreHasMore(false);
+        setSetupRequired({
+          integration: 'api',
+          envVar: 'EXPO_PUBLIC_API_URL',
+          hint: 'Configure EXPO_PUBLIC_API_URL para buscar vídeos reais do YouTube.',
+        });
+        return;
+      }
+
+      const seq = ++requestSeq.current;
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      setError(undefined);
+      setQuotaExceeded(false);
+
+      try {
+        const response = await youtubeService.searchVideos({
+          q: trimmedQuery,
+          ...(activeCategoryId ? { categoryId: activeCategoryId } : {}),
+          duration,
+          ...(pageToken ? { pageToken } : {}),
+          limit: 12,
+        });
+        if (seq !== requestSeq.current) return;
+
+        setSource(response.source);
+        setSetupRequired(response.setupRequired);
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+        setNextPageToken(response.nextPageToken);
+        setExploreHasMore(Boolean(response.nextPageToken));
+
+        if (response.source === 'youtube' || response.source === 'catalog') {
+          rememberVideos(response.items);
+          setItems((prev) => (append ? dedupeVideos([...prev, ...response.items]) : response.items));
+        } else {
+          setItems(append ? items : demoCategoryItems);
+        }
+      } catch (caught) {
+        if (seq !== requestSeq.current) return;
+        if (isQuotaExceededError(caught)) {
+          setQuotaExceeded(true);
+          setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
+        } else {
+          setError(caught instanceof Error ? caught.message : 'A busca falhou.');
+        }
+        if (!append) setItems(demoCategoryItems);
+      } finally {
+        if (seq === requestSeq.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [trimmedQuery, activeCategoryId, duration, demoCategoryItems, rememberVideos, items],
+  );
+
+  useEffect(() => {
+    if (isSearchMode) {
+      const timer = setTimeout(() => {
+        void loadSearch();
+      }, 450);
+      return () => clearTimeout(timer);
+    }
+    void loadExplore(exploreLimit, exploreLimit > INITIAL_EXPLORE_LIMIT);
+  }, [isSearchMode, trimmedQuery, activeCategoryId, duration, exploreLimit, sessionStatus]);
+
   const curated = useMemo(() => {
-    const source = search.usingDemo ? demoCategoryItems : search.items;
     const ranked = recommend(
-      source,
+      items,
       {
         favoriteCategoryIds: preferences.favoriteCategoryIds,
         hiddenCategoryIds: preferences.hiddenCategoryIds,
@@ -107,18 +302,39 @@ export default function ExploreScreen() {
         likedVideoIds: savedVideos.filter((entry) => entry.list === 'favorites').map((entry) => entry.videoId),
         savedVideoIds: savedVideos.map((entry) => entry.videoId),
       },
-      16,
+      20,
     );
-    return ranked.map((item) => item.video);
-  }, [search.usingDemo, search.items, demoCategoryItems, preferences, progress, savedVideos]);
+    return ranked.map((entry) => entry.video);
+  }, [items, preferences, progress, savedVideos]);
 
   const filtered = useMemo(
-    () => curated.filter((video) => kind === 'all' || video.kind === kind),
-    [curated, kind],
+    () =>
+      curated.filter((video) => {
+        if (kind !== 'all' && video.kind !== kind) return false;
+        if (duration === 'short' && video.durationSeconds > 240) return false;
+        if (duration === 'medium' && video.durationSeconds > 0 && (video.durationSeconds < 240 || video.durationSeconds > 1200)) {
+          return false;
+        }
+        if (duration === 'long' && video.durationSeconds > 0 && video.durationSeconds < 1200) return false;
+        return true;
+      }),
+    [curated, kind, duration],
   );
 
   const feature = filtered[0];
   const rest = filtered.slice(1);
+  const usingDemo = source === 'demo' || source === 'offline';
+
+  const canLoadMore = isApiConfigured && (isSearchMode ? Boolean(nextPageToken) : exploreHasMore && exploreLimit < MAX_EXPLORE_LIMIT);
+
+  const handleLoadMore = () => {
+    if (loadingMore) return;
+    if (isSearchMode) {
+      if (nextPageToken) void loadSearch(nextPageToken, true);
+    } else {
+      setExploreLimit((prev) => Math.min(MAX_EXPLORE_LIMIT, prev + 6));
+    }
+  };
 
   const addKeyword = () => {
     const value = keyword.trim();
@@ -147,20 +363,53 @@ export default function ExploreScreen() {
             </Pressable>
           }
         />
+
+        <View style={styles.quietLinks}>
+          <Pressable
+            onPress={() => router.push('/my-channels')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.quietLink, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Tv size={13} color={colors.textSecondary} strokeWidth={1.5} />
+            <Text variant="caption" color={colors.textSecondary}>Meus canais</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/youtube-connect')}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.quietLink, { opacity: pressed ? 0.7 : 1 }]}
+          >
+            <Link2 size={13} color={colors.textMuted} strokeWidth={1.5} />
+            <Text variant="caption" color={colors.textMuted}>Conectar YouTube</Text>
+          </Pressable>
+        </View>
       </View>
 
       <View style={{ marginTop: 14, gap: 10 }}>
-        <ChipRow options={CATEGORIES} selectedId={category} onSelect={setCategory} showAll />
+        <ChipRow options={EXPLORE_SECTIONS} selectedId={section} onSelect={setSection} />
         <ChipRow options={KINDS} selectedId={kind} onSelect={setKind} />
       </View>
 
       <View style={{ paddingHorizontal: 20, marginTop: space.xxl, gap: space.xl }}>
+        {loading && filtered.length === 0 ? <Loader label="Carregando descobertas…" /> : null}
+
         {feature ? (
           <View style={{ gap: 12 }}>
-            <SectionHeader title="Curadoria editorial" subtitle="Uma escolha por vez, sem feed infinito." />
+            <SectionHeader
+              title="Curadoria editorial"
+              subtitle={
+                source === 'youtube'
+                  ? 'Seleção oficial do YouTube, sem feed infinito.'
+                  : 'Uma escolha por vez, sem feed infinito.'
+              }
+            />
             <VideoPoster
               video={feature}
               height={190}
+              progress={
+                progress[feature.id] && progress[feature.id]!.durationSeconds > 0
+                  ? progress[feature.id]!.positionSeconds / progress[feature.id]!.durationSeconds
+                  : undefined
+              }
               saved={savedVideos.some((entry) => entry.videoId === feature.id)}
               onToggleSave={() => toggleSaved(feature.id)}
               onPress={() => router.push({ pathname: '/player/[id]', params: { id: feature.id } })}
@@ -169,20 +418,40 @@ export default function ExploreScreen() {
         ) : null}
 
         <View>
-          <SectionHeader title="Descobertas" subtitle={`${filtered.length} ${filtered.length === 1 ? 'conteúdo' : 'conteúdos'} com seus filtros`} />
+          <SectionHeader
+            title={EXPLORE_SECTIONS.find((s) => s.id === section)?.label ?? 'Descobertas'}
+            subtitle={`${filtered.length} ${filtered.length === 1 ? 'conteúdo' : 'conteúdos'} com seus filtros`}
+          />
           <View style={{ marginTop: 6 }}>
             {rest.map((video, index) => (
               <VideoRow
                 key={video.id}
                 video={video}
                 index={index + 1}
+                progress={
+                  progress[video.id] && progress[video.id]!.durationSeconds > 0
+                    ? progress[video.id]!.positionSeconds / progress[video.id]!.durationSeconds
+                    : undefined
+                }
                 saved={savedVideos.some((entry) => entry.videoId === video.id)}
                 onToggleSave={() => toggleSaved(video.id)}
                 onPress={() => router.push({ pathname: '/player/[id]', params: { id: video.id } })}
               />
             ))}
           </View>
-          {filtered.length === 0 ? (
+
+          {canLoadMore ? (
+            <Button
+              label={loadingMore ? 'Carregando…' : 'Carregar mais'}
+              variant="secondary"
+              size="sm"
+              disabled={loadingMore}
+              onPress={handleLoadMore}
+              style={{ marginTop: 12 }}
+            />
+          ) : null}
+
+          {!loading && filtered.length === 0 ? (
             <View style={{ paddingVertical: 32, gap: 8 }}>
               <Text variant="bodyStrong">Nenhum conteúdo com esses filtros.</Text>
               <Text variant="small" color={colors.textMuted}>
@@ -192,38 +461,32 @@ export default function ExploreScreen() {
           ) : null}
         </View>
 
-        {search.setupRequired && search.source !== 'youtube_public' && search.source !== 'youtube' ? (
+        {quotaExceeded ? (
           <Notice
-            title="YouTube não conectado"
-            body={`${search.setupRequired.hint} Variável: ${search.setupRequired.envVar}.`}
+            tone="attention"
+            title="Cota diária do YouTube esgotada"
+            body="A cota da YouTube Data API foi atingida hoje. O restante do MIND continua disponível normalmente."
           />
         ) : null}
 
-        {search.source === 'youtube_public' ? (
-          <Text variant="caption" color={colors.textMuted}>
-            Vídeos reais do YouTube dos canais acompanhados (feeds públicos). A busca completa no YouTube precisa de YOUTUBE_API_KEY no servidor.
-          </Text>
+        {!quotaExceeded && setupRequired && source !== 'youtube' && source !== 'catalog' ? (
+          <Notice
+            title={source === 'offline' ? 'API do MIND não configurada' : 'YouTube não conectado no servidor'}
+            body={`${setupRequired.hint} Variável: ${setupRequired.envVar}.`}
+          />
         ) : null}
 
-        {search.error ? (
+        {!quotaExceeded && error ? (
           <Notice
             title="A busca real falhou"
-            body={`${search.error}${search.usingDemo ? ' Exibindo catálogo de demonstração.' : ''}`}
+            body={`${error}${usingDemo ? ' Exibindo catálogo de demonstração.' : ''}`}
           />
         ) : null}
 
-        {search.usingDemo ? (
+        {usingDemo ? (
           <Text variant="caption" color={colors.textMuted}>
-            Mostrando catálogo de demonstração, claramente identificado. Nenhum resultado é inventado como se fosse do YouTube.
+            Mostrando catálogo local de demonstração, claramente identificado. Nenhum resultado é apresentado como se fosse do YouTube.
           </Text>
-        ) : null}
-
-        {search.usingDemo ? (
-          <View style={{ paddingBottom: 20 }}>
-            <Text variant="caption" color={colors.textMuted}>
-              Canais de demonstração: {CHANNELS.map((channel) => channel.name).join(' · ')}
-            </Text>
-          </View>
         ) : null}
       </View>
 
@@ -352,13 +615,13 @@ export default function ExploreScreen() {
           <View style={{ gap: 8 }}>
             <Text variant="micro" color={colors.textMuted}>NÃO QUERO MAIS ESSE TIPO DE CONTEÚDO</Text>
             <Button
-              label={category === 'all' ? 'Escolha uma categoria acima' : `Ocultar ${categoryLabel(category)}`}
+              label={section === 'recommended' ? 'Escolha uma categoria acima' : `Ocultar ${categoryLabel(section)}`}
               variant="secondary"
-              disabled={category === 'all'}
+              disabled={section === 'recommended'}
               icon={<Plus size={14} color={colors.text} />}
               onPress={() => {
-                if (category !== 'all' && !preferences.hiddenCategoryIds.includes(category)) {
-                  toggleHiddenCategory(category);
+                if (section !== 'recommended' && !preferences.hiddenCategoryIds.includes(section)) {
+                  toggleHiddenCategory(section);
                 }
               }}
             />
@@ -373,6 +636,22 @@ export default function ExploreScreen() {
 
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quietLinks: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  quietLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
   channelRow: {
     flexDirection: 'row',
     alignItems: 'center',

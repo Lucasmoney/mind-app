@@ -1,139 +1,167 @@
-import { useEffect, useMemo, useState } from 'react';
-import { recommend, type Video } from '@mind/core';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { recommend } from '@mind/core';
 import { VIDEOS } from '@/data/demo/catalog';
-import { categorySearchTerm } from '@/data/content/categoryQueries';
 import { isApiConfigured } from '@/services/apiClient';
-import { fetchRecommended, searchVideos, type SetupRequired } from '@/services/contentApi';
-import { searchPublicYoutube } from '@/services/youtubePublic';
-import { useContentStore } from '@/state/content';
+import {
+  isQuotaExceededError,
+  youtubeService,
+  type MindVideo,
+  type YoutubeSetupRequired,
+} from '@/services/youtubeService';
 import { useProfileStore } from '@/state/profile';
 import { useSessionStore } from '@/state/session';
+import { useVideosStore } from '@/state/videos';
 
 export interface HomeDiscoveries {
-  items: Video[];
+  items: MindVideo[];
   loading: boolean;
-  source: 'youtube' | 'youtube_public' | 'demo' | 'offline';
-  setupRequired: SetupRequired | null;
+  loadingMore: boolean;
+  source: 'youtube' | 'catalog' | 'demo' | 'offline';
+  setupRequired: YoutubeSetupRequired | null;
+  quotaExceeded: boolean;
+  hasMore: boolean;
+  loadMore: () => void;
   error?: string;
 }
 
+const MAX_BOUNDED_EXPLORE = 20;
+
 /**
- * One bounded discovery request for the Home screen.
- * 1. Signed in + server key: the server's recommender with official YouTube data.
- * 2. Otherwise: real YouTube videos from curated channels' public feeds.
- * 3. Last resort: the demo catalog, explicitly reported as such.
+ * Bounded discovery request for Home using `GET /v1/videos/explore`.
+ * Supports optional category selection and explicit "Carregar mais" (no infinite feed).
  */
-export function useHomeDiscoveries(limit = 6): HomeDiscoveries {
+export function useHomeDiscoveries(initialLimit = 6, categoryId?: string): HomeDiscoveries {
   const preferences = useProfileStore((state) => state.preferences);
-  const sessionUser = useSessionStore((state) => state.user);
-  const cacheVideos = useContentStore((state) => state.cacheVideos);
-  const [items, setItems] = useState<Video[]>([]);
+  const sessionStatus = useSessionStore((state) => state.status);
+  const rememberVideos = useVideosStore((state) => state.rememberVideos);
+
+  const [limit, setLimit] = useState(initialLimit);
+  const [items, setItems] = useState<MindVideo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [source, setSource] = useState<HomeDiscoveries['source']>('offline');
-  const [setupRequired, setSetupRequired] = useState<SetupRequired | null>(null);
+  const [setupRequired, setSetupRequired] = useState<YoutubeSetupRequired | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [apiHasMore, setApiHasMore] = useState(false);
   const [error, setError] = useState<string>();
 
-  const demoFallback = useMemo(
-    () =>
-      recommend(
-        VIDEOS,
-        {
-          favoriteCategoryIds: preferences.favoriteCategoryIds,
-          hiddenCategoryIds: preferences.hiddenCategoryIds,
-          hiddenChannelIds: preferences.hiddenChannelIds,
-          trustedChannelIds: preferences.trustedChannelIds,
-          blockedKeywords: preferences.blockedKeywords,
-          hideShorts: preferences.hideShorts,
-          hideKids: preferences.hideKids,
-          prioritizeEducational: preferences.prioritizeEducational,
-          reduceEntertainment: preferences.reduceEntertainment,
-          mix: preferences.mix,
-        },
-        { watchedVideoIds: [], likedVideoIds: [], savedVideoIds: [] },
-        limit,
-      ).map((item) => item.video),
-    [preferences, limit],
-  );
+  useEffect(() => {
+    setLimit(initialLimit);
+  }, [initialLimit, categoryId]);
+
+  const demoFallback = useMemo(() => {
+    const pool = categoryId
+      ? VIDEOS.filter((video) =>
+          categoryId === 'documentary'
+            ? video.categoryIds.includes('documentary') || video.categoryIds.includes('documentaries')
+            : video.categoryIds.includes(categoryId),
+        )
+      : VIDEOS;
+
+    return recommend(
+      pool,
+      {
+        favoriteCategoryIds: preferences.favoriteCategoryIds,
+        hiddenCategoryIds: preferences.hiddenCategoryIds,
+        hiddenChannelIds: preferences.hiddenChannelIds,
+        trustedChannelIds: preferences.trustedChannelIds,
+        blockedKeywords: preferences.blockedKeywords,
+        hideShorts: preferences.hideShorts,
+        hideKids: preferences.hideKids,
+        prioritizeEducational: preferences.prioritizeEducational,
+        reduceEntertainment: preferences.reduceEntertainment,
+        mix: preferences.mix,
+      },
+      { watchedVideoIds: [], likedVideoIds: [], savedVideoIds: [] },
+      limit,
+    ).map((item) => item.video);
+  }, [preferences, limit, categoryId]);
 
   useEffect(() => {
     let alive = true;
-    let apiError: string | undefined;
 
     const run = async () => {
-      setLoading(true);
-      setError(undefined);
-      setSetupRequired(null);
+      const isInitial = limit === initialLimit;
+      if (isInitial) setLoading(true);
+      else setLoadingMore(true);
 
-      if (isApiConfigured) {
-        try {
-          if (sessionUser) {
-            const videos = await fetchRecommended(limit);
-            if (!alive) return;
-            const realVideos = videos.filter((video) => !video.isDemo);
-            if (realVideos.length > 0) {
-              cacheVideos(realVideos);
-              setItems(realVideos);
-              setSource('youtube');
-              return;
-            }
-          } else {
-            const response = await searchVideos({
-              q: categorySearchTerm(preferences.favoriteCategoryIds[0] ?? 'philosophy'),
-              limit,
-            });
-            if (!alive) return;
-            setSetupRequired(response.setupRequired);
-            if (response.source === 'youtube' && response.items.length > 0) {
-              cacheVideos(response.items);
-              setItems(response.items);
-              setSource('youtube');
-              return;
-            }
-          }
-        } catch (caught) {
-          apiError = caught instanceof Error ? caught.message : 'Falha ao carregar descobertas.';
-        }
+      setError(undefined);
+      setQuotaExceeded(false);
+
+      if (!isApiConfigured) {
+        if (!alive) return;
+        setItems(demoFallback);
+        setSource('offline');
+        setApiHasMore(false);
+        setSetupRequired({
+          integration: 'api',
+          envVar: 'EXPO_PUBLIC_API_URL',
+          hint: 'Configure EXPO_PUBLIC_API_URL para carregar descobertas reais do YouTube via backend MIND.',
+        });
+        return;
       }
 
-      // Keyless real YouTube content from curated channels' public feeds.
       try {
-        const publicItems = await searchPublicYoutube({
-          categoryId: preferences.favoriteCategoryIds[0],
+        const response = await youtubeService.exploreVideos({
+          ...(categoryId ? { categoryId } : {}),
           limit,
         });
         if (!alive) return;
-        if (publicItems.length > 0) {
-          cacheVideos(publicItems);
-          setItems(publicItems);
-          setSource('youtube_public');
-          if (apiError) setError(apiError);
-          return;
+
+        setSetupRequired(response.setupRequired);
+        setQuotaExceeded(Boolean(response.quotaExceeded));
+        setSource(response.source);
+        setApiHasMore(response.hasMore || (response.searchEnabled && limit < MAX_BOUNDED_EXPLORE && response.items.length >= limit));
+
+        if (response.items.length > 0) {
+          rememberVideos(response.items);
+          setItems(response.items);
+        } else if (response.source === 'demo' || !response.searchEnabled) {
+          setItems(demoFallback);
+        } else {
+          setItems([]);
         }
-      } catch {
-        // Falls through to the demo fallback below.
-      }
-
-      if (!alive) return;
-      if (apiError) setError(apiError);
-      setItems(demoFallback);
-      setSource('demo');
-    };
-
-    run()
-      .catch((caught) => {
+      } catch (caught) {
         if (!alive) return;
-        setError(caught instanceof Error ? caught.message : 'Falha ao carregar descobertas.');
+        if (isQuotaExceededError(caught)) {
+          setQuotaExceeded(true);
+          setError('Cota diária da YouTube Data API esgotada. A busca volta após a renovação diária.');
+        } else {
+          setError(caught instanceof Error ? caught.message : 'Não foi possível carregar descobertas.');
+        }
         setItems(demoFallback);
         setSource('demo');
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
+        setApiHasMore(false);
+      } finally {
+        if (alive) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
+      }
+    };
+
+    void run();
 
     return () => {
       alive = false;
     };
-  }, [sessionUser, preferences.favoriteCategoryIds, limit, demoFallback, cacheVideos]);
+  }, [sessionStatus, categoryId, limit, initialLimit, demoFallback, rememberVideos]);
 
-  return { items, loading, source, setupRequired, ...(error ? { error } : {}) };
+  const loadMore = useCallback(() => {
+    setLimit((current) => Math.min(MAX_BOUNDED_EXPLORE, current + 6));
+  }, []);
+
+  const hasMore = isApiConfigured && (apiHasMore || (source !== 'demo' && source !== 'offline' && limit < MAX_BOUNDED_EXPLORE && items.length >= limit));
+
+  return {
+    items,
+    loading,
+    loadingMore,
+    source,
+    setupRequired,
+    quotaExceeded,
+    hasMore,
+    loadMore,
+    ...(error ? { error } : {}),
+  };
 }

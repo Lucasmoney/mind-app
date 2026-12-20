@@ -13,6 +13,7 @@ import { Notice } from '@/components/ui/Notice';
 import { useSessionStore } from '@/state/session';
 import { useProfileStore } from '@/state/profile';
 import { isApiConfigured } from '@/services/apiClient';
+import { syncAll } from '@/services/syncService';
 import { useUiStore } from '@/state/ui';
 
 export default function AuthScreen() {
@@ -45,6 +46,7 @@ export default function AuthScreen() {
         displayName: user?.displayName ?? name ?? email.split('@')[0] ?? 'Você',
       });
     }
+    void syncAll();
     showToast('Sessão iniciada.');
     router.replace('/(tabs)');
   };

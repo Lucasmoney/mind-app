@@ -510,3 +510,12 @@ export interface Playlist {
   createdAt: ISODate;
   system?: boolean;
 }
+
+export interface MusicReference {
+  id: Id;
+  title: string;
+  artist?: string;
+  url: string;
+  source: 'external_youtube_music';
+  createdAt: ISODate;
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { GitCompare, Search, SlidersHorizontal } from 'lucide-react-native';
@@ -17,6 +17,7 @@ import { useProfileStore } from '@/state/profile';
 import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
+import { syncLibrary } from '@/services/syncService';
 import {
   ConceptsSection,
   HistorySection,
@@ -42,6 +43,10 @@ export default function LibraryScreen() {
   const coins = useEconomyStore((state) => state.economy.coins);
   const createCollection = useLibraryStore((state) => state.createCollection);
   const showToast = useUiStore((state) => state.showToast);
+
+  useEffect(() => {
+    void syncLibrary();
+  }, []);
 
   const [tab, setTab] = useState('saved');
   const [filtersOpen, setFiltersOpen] = useState(false);

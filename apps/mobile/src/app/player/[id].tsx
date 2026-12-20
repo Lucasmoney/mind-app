@@ -3,7 +3,7 @@ import { Linking, Pressable, Share, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEventListener } from 'expo';
 import { VideoView, useVideoPlayer, type SubtitleTrack } from 'expo-video';
-import { WebView } from 'react-native-webview';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
   ArrowLeft,
   Bookmark,
@@ -18,12 +18,14 @@ import {
   Lightbulb,
   Maximize2,
   Network,
+  NotebookPen,
   Pause,
   Play,
   RotateCcw,
   RotateCw,
   Share2,
   Sparkles,
+  Swords,
 } from 'lucide-react-native';
 import { colors, fonts, radius } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
@@ -31,6 +33,7 @@ import { Text } from '@/components/ui/Text';
 import { IconButton } from '@/components/ui/IconButton';
 import { Avatar } from '@/components/ui/Avatar';
 import { Card } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
 import { Notice } from '@/components/ui/Notice';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Loader } from '@/components/ui/Loader';
@@ -39,9 +42,164 @@ import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useVideo } from '@/features/content/useVideo';
 import { useContentStore } from '@/state/content';
 import { useLibraryStore } from '@/state/library';
+import { useVideosStore } from '@/state/videos';
 import { formatDuration, formatViews, relativeDate } from '@/lib/format';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
+
+function youtubeErrorMessage(code: number | null, embeddable?: boolean): string {
+  if (embeddable === false) {
+    return 'O proprietário deste vídeo não permite reprodução incorporada fora do YouTube.';
+  }
+  switch (code) {
+    case 2:
+      return 'Identificador ou parâmetro de vídeo inválido no player oficial do YouTube (código 2).';
+    case 5:
+      return 'Não foi possível reproduzir o vídeo no player HTML5 incorporado (código 5).';
+    case 100:
+      return 'Vídeo não encontrado, privado ou removido no YouTube (código 100).';
+    case 101:
+    case 150:
+      return 'O dono do vídeo desativou a reprodução incorporada em outros apps (código ' + code + ').';
+    default:
+      return 'O player oficial do YouTube não pôde ser carregado ou a incorporação foi bloqueada.';
+  }
+}
+
+function buildYoutubeIframeHtml(youtubeId: string, startAt: number): string {
+  const safeStart = Math.max(0, Math.floor(startAt));
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <style>
+      html, body, #player {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background-color: #000000;
+        overflow: hidden;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="player"></div>
+    <script>
+      (function () {
+        var VIDEO_ID = ${JSON.stringify(youtubeId)};
+        var START_AT = ${safeStart};
+        var ORIGIN = 'https://app.mind.quiet';
+        var player = null;
+        var readyFired = false;
+        var progressTimer = null;
+
+        function post(payload) {
+          try {
+            if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+              window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+            }
+          } catch (e) {}
+        }
+
+        function stopTimer() {
+          if (progressTimer) {
+            clearInterval(progressTimer);
+            progressTimer = null;
+          }
+        }
+
+        function startTimer() {
+          stopTimer();
+          progressTimer = setInterval(function () {
+            if (!player || !player.getCurrentTime || !player.getDuration) return;
+            post({
+              type: 'timeUpdate',
+              currentTime: Number(player.getCurrentTime() || 0),
+              duration: Number(player.getDuration() || 0)
+            });
+          }, 5000);
+        }
+
+        var loadTimeout = setTimeout(function () {
+          if (!readyFired) {
+            post({ type: 'onError', code: 0 });
+          }
+        }, 12000);
+
+        window.onYouTubeIframeAPIReady = function () {
+          try {
+            player = new YT.Player('player', {
+              width: '100%',
+              height: '100%',
+              videoId: VIDEO_ID,
+              playerVars: {
+                enablejsapi: 1,
+                playsinline: 1,
+                rel: 0,
+                cc_load_policy: 1,
+                controls: 1,
+                modestbranding: 1,
+                origin: ORIGIN,
+                start: START_AT > 1 ? START_AT : 0
+              },
+              events: {
+                onReady: function (event) {
+                  readyFired = true;
+                  clearTimeout(loadTimeout);
+                  var dur = event && event.target && event.target.getDuration
+                    ? Number(event.target.getDuration() || 0)
+                    : 0;
+                  post({ type: 'onReady', duration: dur });
+                },
+                onStateChange: function (event) {
+                  var state = event ? event.data : -1;
+                  var currentTime = event && event.target && event.target.getCurrentTime
+                    ? Number(event.target.getCurrentTime() || 0)
+                    : 0;
+                  var duration = event && event.target && event.target.getDuration
+                    ? Number(event.target.getDuration() || 0)
+                    : 0;
+                  if (state === 1) startTimer();
+                  else stopTimer();
+                  post({
+                    type: 'onStateChange',
+                    state: state,
+                    currentTime: currentTime,
+                    duration: duration
+                  });
+                },
+                onError: function (event) {
+                  clearTimeout(loadTimeout);
+                  stopTimer();
+                  post({ type: 'onError', code: event ? Number(event.data) : 0 });
+                }
+              }
+            });
+          } catch (err) {
+            clearTimeout(loadTimeout);
+            post({ type: 'onError', code: 0 });
+          }
+        };
+
+        var tag = document.createElement('script');
+        tag.src = 'https://www.youtube.com/iframe_api';
+        tag.onerror = function () {
+          clearTimeout(loadTimeout);
+          post({ type: 'onError', code: 0 });
+        };
+        document.head.appendChild(tag);
+      })();
+    </script>
+  </body>
+</html>`;
+}
 
 function SeekBar({
   position,
@@ -231,44 +389,107 @@ function DemoVideoPlayer({ startAt, onPersist }: DemoPlayerProps) {
   );
 }
 
-function YouTubeEmbed({ youtubeId }: { youtubeId: string }) {
-  const [failed, setFailed] = useState(false);
-  const uri = `https://www.youtube.com/embed/${encodeURIComponent(
-    youtubeId,
-  )}?playsinline=1&rel=0&enablejsapi=0&origin=${encodeURIComponent('https://app.mind.quiet')}`;
-  if (failed) {
+interface YouTubeEmbedProps {
+  youtubeId: string;
+  embeddable?: boolean;
+  startAt: number;
+  fallbackDuration: number;
+  onProgress: (position: number, duration: number, foregroundDelta: number) => void;
+}
+
+/**
+ * Official YouTube IFrame Player API embed.
+ * - Uses official controls only (zero MIND overlay controls on top of the player).
+ * - Listens to `onReady`, `onStateChange`, and `onError` (2, 5, 100, 101, 150).
+ * - Saves playback progress locally without awarding XP/coins.
+ */
+function YouTubeEmbed({ youtubeId, embeddable, startAt, fallbackDuration, onProgress }: YouTubeEmbedProps) {
+  const [errorCode, setErrorCode] = useState<number | null>(embeddable === false ? 150 : null);
+  const lastSavedPosition = useRef(startAt);
+  const initialStartRef = useRef(startAt);
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+
+  useEffect(() => {
+    setErrorCode(embeddable === false ? 150 : null);
+    lastSavedPosition.current = startAt;
+    initialStartRef.current = startAt;
+  }, [youtubeId, embeddable]);
+
+  const html = useMemo(() => buildYoutubeIframeHtml(youtubeId, initialStartRef.current), [youtubeId]);
+  const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(youtubeId)}`;
+
+  const handleMessage = useCallback(
+    (event: WebViewMessageEvent) => {
+      try {
+        const msg = JSON.parse(event.nativeEvent.data) as {
+          type?: string;
+          code?: number;
+          state?: number;
+          currentTime?: number;
+          duration?: number;
+        };
+
+        if (msg.type === 'onError') {
+          setErrorCode(typeof msg.code === 'number' ? msg.code : 0);
+          return;
+        }
+
+        if (msg.type === 'onStateChange' || msg.type === 'timeUpdate') {
+          const pos = Number(msg.currentTime ?? 0);
+          const dur = Number(msg.duration ?? 0) || fallbackDuration;
+          if (dur > 0 && pos >= 0) {
+            const delta = Math.max(0, pos - lastSavedPosition.current);
+            lastSavedPosition.current = pos;
+            onProgressRef.current(pos, dur, delta);
+          }
+        }
+      } catch {
+        // Ignore malformed bridge messages.
+      }
+    },
+    [fallbackDuration],
+  );
+
+  if (embeddable === false || errorCode !== null) {
     return (
       <View style={[styles.videoStage, styles.fallback]}>
-        <Text variant="small" color={colors.textMuted} align="center">
-          O player oficial não carregou, ou o dono do vídeo não permite incorporação.
+        <Text variant="small" color={colors.textSecondary} align="center" style={{ paddingHorizontal: 24 }}>
+          {youtubeErrorMessage(errorCode, embeddable)}
         </Text>
-        <Pressable
-          onPress={() => void Linking.openURL(`https://www.youtube.com/watch?v=${encodeURIComponent(youtubeId)}`)}
-          accessibilityRole="link"
-          accessibilityLabel="Abrir no YouTube"
-          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }}
-        >
-          <Text variant="caption" color={colors.text}>Abrir no YouTube</Text>
-          <ExternalLink size={12} color={colors.text} strokeWidth={1.5} />
-        </Pressable>
+        <Button
+          label="Abrir no YouTube"
+          size="sm"
+          variant="secondary"
+          icon={<ExternalLink size={13} color={colors.text} strokeWidth={1.5} />}
+          onPress={() => void Linking.openURL(watchUrl)}
+          style={{ marginTop: 14 }}
+        />
       </View>
     );
   }
+
   return (
     <View style={styles.videoStage}>
       <WebView
-        source={{ uri, headers: { Referer: 'https://app.mind.quiet/' } }}
+        source={{ html, baseUrl: 'https://app.mind.quiet' }}
+        originWhitelist={['*']}
         style={styles.video}
         javaScriptEnabled
         domStorageEnabled
         allowsInlineMediaPlayback
         allowsFullscreenVideo
-        mediaPlaybackRequiresUserAction
-        onError={() => setFailed(true)}
-        onHttpError={() => setFailed(true)}
+        mediaPlaybackRequiresUserAction={false}
+        onMessage={handleMessage}
+        onError={() => setErrorCode(0)}
+        onHttpError={() => setErrorCode(0)}
         onShouldStartLoadWithRequest={(request) => {
           const url = request.url;
-          if (url.includes('youtube.com/watch') || url.includes('youtu.be/') || url.includes('youtube.com/redirect')) {
+          if (
+            url.includes('youtube.com/watch') ||
+            url.includes('youtu.be/') ||
+            url.includes('youtube.com/redirect')
+          ) {
             void Linking.openURL(url).catch(() => undefined);
             return false;
           }
@@ -305,6 +526,7 @@ export default function PlayerScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { video, loading: videoLoading, error: videoError } = useVideo(id);
+  const recentVideos = useVideosStore((state) => state.videos);
   const contentVideos = useContentStore((state) => state.videos);
 
   const progressEntry = useLibraryStore((state) => (id ? state.progress[id] : undefined));
@@ -313,6 +535,7 @@ export default function PlayerScreen() {
   const toggleSaved = useLibraryStore((state) => state.toggleSaved);
   const likedVideoIds = useLibraryStore((state) => state.likedVideoIds);
   const toggleLike = useLibraryStore((state) => state.toggleLike);
+  const addNote = useLibraryStore((state) => state.addNote);
 
   const [descriptionOpen, setDescriptionOpen] = useState(false);
 
@@ -322,7 +545,7 @@ export default function PlayerScreen() {
 
   const related = useMemo(() => {
     if (!video) return [];
-    const pool = [...Object.values(contentVideos), ...VIDEOS];
+    const pool = [...Object.values(recentVideos), ...Object.values(contentVideos), ...VIDEOS];
     const seen = new Set<string>();
     return pool
       .filter((item) => {
@@ -331,8 +554,9 @@ export default function PlayerScreen() {
         return true;
       })
       .slice(0, 2);
-  }, [video, contentVideos]);
+  }, [video, recentVideos, contentVideos]);
 
+  // Saves watch progress/history only. Never grants XP/coins for watching YouTube videos.
   const handlePersist = useCallback(
     (position: number, duration: number, foregroundDelta: number) => {
       if (!video || !id || duration <= 0) return;
@@ -351,6 +575,17 @@ export default function PlayerScreen() {
     await Share.share({
       message: `${video.title} — ${video.channelName} · no MIND${video.youtubeId ? `\nhttps://www.youtube.com/watch?v=${video.youtubeId}` : ''}`,
     });
+  };
+
+  const createLinkedNote = () => {
+    if (!video) return;
+    const note = addNote({
+      videoId: video.id,
+      title: video.title,
+      body: '',
+      tags: video.categoryIds.slice(0, 2),
+    });
+    router.push({ pathname: '/note/[id]', params: { id: note.id } });
   };
 
   if (!video) {
@@ -389,7 +624,13 @@ export default function PlayerScreen() {
       </View>
 
       {video.youtubeId ? (
-        <YouTubeEmbed youtubeId={video.youtubeId} />
+        <YouTubeEmbed
+          youtubeId={video.youtubeId}
+          embeddable={video.embeddable}
+          startAt={startAt}
+          fallbackDuration={video.durationSeconds}
+          onProgress={handlePersist}
+        />
       ) : video.isDemo ? (
         <DemoVideoPlayer startAt={startAt} onPersist={handlePersist} />
       ) : (
@@ -405,7 +646,8 @@ export default function PlayerScreen() {
         <Text variant="heading">{video.title}</Text>
         <Text variant="caption" color={colors.textMuted} style={{ marginTop: 6 }}>
           {video.viewCount ? `${formatViews(video.viewCount)} · ` : ''}
-          {relativeDate(video.publishedAt)} · {categoryLabel(video.categoryIds[0] ?? '')}
+          {relativeDate(video.publishedAt)}
+          {video.categoryIds[0] ? ` · ${categoryLabel(video.categoryIds[0])}` : ''}
         </Text>
 
         <View style={styles.channelRow}>
@@ -490,14 +732,35 @@ export default function PlayerScreen() {
               onPress={() => router.push({ pathname: '/ai/[videoId]', params: { videoId: video.id, tab: 'apply' } })}
             />
           </View>
+
+          <View style={styles.shortcutRow}>
+            <Pressable
+              onPress={createLinkedNote}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.shortcutButton, { opacity: pressed ? 0.7 : 1 }]}
+            >
+              <NotebookPen size={14} color={colors.textSecondary} strokeWidth={1.5} />
+              <Text variant="caption" color={colors.textSecondary}>Anotar ideia</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => router.push('/missions')}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.shortcutButton, { opacity: pressed ? 0.7 : 1 }]}
+            >
+              <Swords size={14} color={colors.textSecondary} strokeWidth={1.5} />
+              <Text variant="caption" color={colors.textSecondary}>Missões</Text>
+            </Pressable>
+          </View>
         </Card>
 
         {video.isDemo ? (
-          <Notice
-            title="Conteúdo de demonstração"
-            body="Este vídeo é um exemplo do catálogo local. O clipe toca um arquivo incluído no app; não há download ou raspagem de vídeos."
-            icon={<ExternalLink size={14} color={colors.textMuted} strokeWidth={1.5} />}
-          />
+          <View style={{ marginTop: 14 }}>
+            <Notice
+              title="Conteúdo de demonstração"
+              body="Este vídeo é um exemplo do catálogo local. O clipe toca um arquivo incluído no app; não há download ou raspagem de vídeos."
+              icon={<ExternalLink size={14} color={colors.textMuted} strokeWidth={1.5} />}
+            />
+          </View>
         ) : null}
 
         {related.length > 0 ? (
@@ -525,13 +788,13 @@ const styles = StyleSheet.create({
   videoStage: {
     aspectRatio: 16 / 9,
     width: '100%',
-    backgroundColor: colors.surface,
+    backgroundColor: colors.black,
     marginTop: 6,
     overflow: 'hidden',
   },
-  video: { flex: 1 },
+  video: { flex: 1, backgroundColor: colors.black },
   stageOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
-  fallback: { alignItems: 'center', justifyContent: 'center' },
+  fallback: { alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface, paddingVertical: 20 },
   controls: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 4 },
   seekTouch: { height: 26, justifyContent: 'center' },
   seekTrack: { height: 3, backgroundColor: colors.line, borderRadius: 2 },
@@ -585,5 +848,25 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 8,
     justifyContent: 'center',
+  },
+  shortcutRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+  },
+  shortcutButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.pill,
+    backgroundColor: colors.black,
+    paddingVertical: 9,
   },
 });

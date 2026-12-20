@@ -176,6 +176,10 @@ enum MusicSource {
   user
 }
 
+enum MusicReferenceSource {
+  external_youtube_music
+}
+
 enum EvidenceKind {
   quiz
   note
@@ -221,6 +225,7 @@ model User {
   aiConversations  AiConversation[]
   aiUsage          AiUsage[]
   playlists        Playlist[]
+  musicReferences  MusicReference[]
   transcripts      Transcript[]
   googleAccount    GoogleAccount?
   oauthStates      OAuthState[]
@@ -930,4 +935,19 @@ model PlaylistItem {
   @@unique([playlistId, trackId])
   @@index([playlistId, position])
   @@map("playlist_items")
+}
+
+model MusicReference {
+  id        String               @id @default(uuid())
+  userId    String
+  title     String
+  artist    String?
+  url       String
+  source    MusicReferenceSource @default(external_youtube_music)
+  createdAt DateTime             @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("music_references")
 }

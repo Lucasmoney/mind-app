@@ -27,6 +27,7 @@ export const aiRoutes: FastifyPluginAsync<AiRoutesOptions> = async (app, options
   const service = createAiService({
     provider: createAiProvider(options.config.ai),
     repository: createAiRepository(options.prisma),
+    aiConfig: options.config.ai,
   });
   app.addHook('preHandler', app.authenticate);
 
@@ -74,4 +75,6 @@ export const aiRoutes: FastifyPluginAsync<AiRoutesOptions> = async (app, options
   });
 
   app.get('/usage', async (request) => service.usage(request.userId));
+
+  app.get('/providers/status', async (request) => service.providersStatus(request.userId));
 };

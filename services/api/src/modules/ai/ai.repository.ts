@@ -137,6 +137,15 @@ export function createAiRepository(prisma: PrismaClient) {
         _count: { _all: true },
       });
     },
+
+    usageByProvider(userId: string) {
+      return prisma.aiUsage.groupBy({
+        by: ['provider', 'model'],
+        where: { userId },
+        _sum: { inputTokens: true, outputTokens: true },
+        _count: { _all: true },
+      });
+    },
   };
 }
 

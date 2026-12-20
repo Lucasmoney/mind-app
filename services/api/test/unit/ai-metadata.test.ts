@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { summaryMetadataPrompt } from '../../src/modules/ai/ai.prompts.js';
+import { createAiService } from '../../src/modules/ai/ai.service.js';
+import type { AiRepository } from '../../src/modules/ai/ai.repository.js';
+import type { AiCompletionRequest, AiProvider } from '../../src/providers/ai/types.js';
 
 describe('metadata-only AI prompt', () => {
   it('states the limitation and forbids timestamps it cannot ground', () => {
@@ -24,5 +27,235 @@ describe('metadata-only AI prompt', () => {
     });
     expect(prompt).toMatch(/analise SOMENTE o título, o canal e a descrição/i);
     expect(prompt).toMatch(/visão geral deve começar dizendo/i);
+  });
+});
+
+function fakeAiRepository(overrides: Partial<AiRepository> = {}): AiRepository {
+  return {
+    findVideo: vi.fn(async () => ({
+      id: 'vid-1',
+      youtubeId: 'yt-1',
+      title: 'Estoicismo Prático',
+      channelId: 'ch-1',
+      channelName: 'Filosofia Aberta',
+      description: 'Resumo de Marco Aurélio e Epicteto.',
+      thumbnailUrl: null,
+      durationSeconds: 1500,
+      categoryIds: ['philosophy'],
+      kind: 'educational',
+      publishedAt: new Date('2026-10-01T00:00:00Z'),
+      viewCount: 1000,
+      likeCount: 50,
+      isShort: false,
+      isKids: false,
+      clickbaitScore: 0,
+      language: 'pt',
+      isDemo: false,
+      createdAt: new Date(),
+    })),
+    findTranscript: vi.fn(async () => null),
+    saveSummary: vi.fn(async (data) => ({
+      id: 'sum-1',
+      ...data,
+      createdAt: new Date('2026-12-19T12:00:00Z'),
+    })),
+    createConversation: vi.fn(async (_u, data) => ({
+      id: 'conv-1',
+      userId: 'user-1',
+      videoId: data.videoId ?? null,
+      title: data.title ?? null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })),
+    findConversation: vi.fn(async () => null),
+    appendMessage: vi.fn(async () => ({})),
+    createMindMap: vi.fn(async (_u: string, data: Parameters<AiRepository['createMindMap']>[1]) => ({
+      id: 'mm-1',
+      userId: 'user-1',
+      videoId: data.videoId ?? null,
+      title: data.title,
+      source: 'ai',
+      edges: data.edges,
+      nodes: data.nodes.map((n, index) => ({ ...n, note: null, x: null, y: null, mindMapId: 'mm-1', position: index })),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })),
+    createQuiz: vi.fn(async (_u: string, data: Parameters<AiRepository['createQuiz']>[1]) => ({
+      id: 'qz-1',
+      userId: 'user-1',
+      videoId: data.videoId ?? null,
+      title: data.title,
+      source: 'ai',
+      questions: data.questions.map((q, i) => ({ ...q, id: `q-${i}`, quizId: 'qz-1', position: i })),
+      createdAt: new Date(),
+    })),
+    saveUsage: vi.fn(async () => ({})),
+    listUsage: vi.fn(async () => []),
+    usageToday: vi.fn(async () => ({
+      _count: { _all: 3 },
+      _sum: { inputTokens: 1200, outputTokens: 400 },
+    })),
+    usageByProvider: vi.fn(async () => [
+      {
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        _count: { _all: 3 },
+        _sum: { inputTokens: 1200, outputTokens: 400 },
+      },
+    ]),
+    ...overrides,
+  } as unknown as AiRepository;
+}
+
+describe('ai service metadata fallback, disclosure and providers status', () => {
+  it('summary without transcript uses real video metadata and returns metadata_only disclosure', async () => {
+    const completeMock = vi.fn(async (_req: AiCompletionRequest) => ({
+      text: JSON.stringify({
+        centralIdea: 'Introdução ao estoicismo',
+        overview: 'Visão geral preliminar.',
+        keyPoints: ['Dicotomia do controle'],
+        concepts: ['Estoicismo'],
+        arguments: [],
+        examples: [],
+        conclusion: 'Baseado nos metadados.',
+        timestamps: [{ seconds: 99, label: 'alucinação que deve ser removida' }],
+      }),
+      inputTokens: 100,
+      outputTokens: 80,
+      provider: 'openai' as const,
+      model: 'gpt-4o-mini',
+    }));
+    const provider: AiProvider = { id: 'openai', model: 'gpt-4o-mini', complete: completeMock };
+    const service = createAiService({ provider, repository: fakeAiRepository() });
+
+    const res = await service.summary('user-1', { videoId: 'vid-1', mode: 'short', save: true });
+
+    expect(res.sourceBasis).toBe('metadata_only');
+    expect(res.limitedAnalysis).toBe(true);
+    expect(res.sourceDisclosure).toMatch(/metadados/i);
+    expect(res.basedOnTranscript).toBe(false);
+    expect(res.content.timestamps).toEqual([]);
+    expect(res.content.overview).toMatch(/^Análise limitada/);
+
+    const promptArg = completeMock.mock.calls[0]?.[0].prompt ?? '';
+    expect(promptArg).toContain('Estoicismo Prático');
+    expect(promptArg).toContain('Filosofia Aberta');
+    expect(promptArg).toContain('Resumo de Marco Aurélio e Epicteto.');
+    expect(promptArg).toContain('25:00');
+  });
+
+  it('summary with transcript returns sourceBasis=transcript and limitedAnalysis=false', async () => {
+    const provider: AiProvider = {
+      id: 'openai',
+      model: 'gpt-4o-mini',
+      complete: vi.fn(async () => ({
+        text: JSON.stringify({
+          centralIdea: 'Ideia central',
+          overview: 'Resumo completo.',
+          keyPoints: ['Ponto 1'],
+          concepts: [],
+          arguments: [],
+          examples: [],
+          conclusion: 'Fim.',
+          timestamps: [{ seconds: 10, label: 'Abertura' }],
+        }),
+        inputTokens: 150,
+        outputTokens: 90,
+        provider: 'openai' as const,
+        model: 'gpt-4o-mini',
+      })),
+    };
+    const service = createAiService({ provider, repository: fakeAiRepository() });
+
+    const res = await service.summary('user-1', {
+      videoId: 'vid-1',
+      mode: 'short',
+      save: false,
+      transcript: { segments: [{ startSeconds: 0, endSeconds: 15, text: 'Epicteto ensina o controle interno.' }] },
+    });
+
+    expect(res.sourceBasis).toBe('transcript');
+    expect(res.limitedAnalysis).toBe(false);
+    expect(res.sourceDisclosure).toMatch(/transcrição/i);
+    expect(res.content.timestamps).toEqual([{ seconds: 10, label: 'Abertura' }]);
+  });
+
+  it('explain, mindMap, quiz, and applyToday fall back honestly to metadata without transcript', async () => {
+    const completeMock = vi.fn(async ({ json }: { json?: boolean }) => ({
+      text: json
+        ? JSON.stringify({
+            title: 'Estoicismo (metadados)',
+            headline: 'Baseado apenas em título e descrição',
+            nodes: [{ id: 'root', label: 'Estoicismo' }, { id: 'n1', label: 'Controle', parentId: 'root' }],
+            questions: [
+              {
+                id: 'q1',
+                type: 'true_false',
+                prompt: 'O título menciona estoicismo?',
+                explanation: 'Baseado apenas nos metadados.',
+                timestampSeconds: 42,
+                correct: true,
+              },
+            ],
+            suggestions: [{ title: 'Ler Epicteto', detail: '10 minutos de leitura', minutes: 10 }],
+          })
+        : 'Explicação limitada aos metadados disponíveis.',
+      inputTokens: 50,
+      outputTokens: 40,
+      provider: 'gemini' as const,
+      model: 'gemini-2.5-flash',
+    }));
+
+    const service = createAiService({
+      provider: { id: 'gemini', model: 'gemini-2.5-flash', complete: completeMock },
+      repository: fakeAiRepository(),
+    });
+
+    const explained = await service.explain('user-1', { videoId: 'vid-1', concept: 'estoicismo', style: 'simple' });
+    expect(explained.sourceBasis).toBe('metadata_only');
+    expect(explained.limitedAnalysis).toBe(true);
+
+    const map = await service.mindMap('user-1', { videoId: 'vid-1' });
+    expect(map.sourceBasis).toBe('metadata_only');
+    expect(map.limitedAnalysis).toBe(true);
+
+    const quiz = await service.quiz('user-1', { videoId: 'vid-1' });
+    expect(quiz.sourceBasis).toBe('metadata_only');
+    expect(quiz.limitedAnalysis).toBe(true);
+    expect(quiz.questions[0]?.timestampSeconds).toBeUndefined();
+
+    const apply = await service.applyToday('user-1', { videoId: 'vid-1' });
+    expect(apply.sourceBasis).toBe('metadata_only');
+    expect(apply.limitedAnalysis).toBe(true);
+  });
+
+  it('providersStatus returns configured providers, models, and usage with zero keys exposed', async () => {
+    const secretOpenAi = 'sk-super-secret-openai-key-123456';
+    const secretAnthropic = 'sk-ant-super-secret-anthropic-key-123456';
+    const secretGemini = 'AIzaSuperSecretGeminiKey123456';
+
+    const service = createAiService({
+      provider: null,
+      repository: fakeAiRepository(),
+      aiConfig: {
+        forcedProvider: 'anthropic',
+        openai: { apiKey: secretOpenAi, model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1' },
+        anthropic: { apiKey: secretAnthropic, model: 'claude-sonnet-4-5' },
+        gemini: { apiKey: secretGemini, model: 'gemini-2.5-flash' },
+      },
+    });
+
+    const status = await service.providersStatus('user-1');
+    const serialized = JSON.stringify(status);
+
+    expect(status.configured).toBe(true);
+    expect(status.activeProvider).toEqual({ id: 'anthropic', model: 'claude-sonnet-4-5' });
+    expect(status.providers).toHaveLength(3);
+    expect(status.usage.today.requests).toBe(3);
+    expect(status.usage.byProvider[0]?.provider).toBe('openai');
+    expect(serialized).not.toContain(secretOpenAi);
+    expect(serialized).not.toContain(secretAnthropic);
+    expect(serialized).not.toContain(secretGemini);
+    expect(serialized).not.toContain('apiKey');
   });
 });

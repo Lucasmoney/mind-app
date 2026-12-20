@@ -22,6 +22,7 @@ import { aiRoutes } from './modules/ai/ai.routes.js';
 import { transcriptRoutes } from './modules/transcripts/transcripts.routes.js';
 import { musicRoutes } from './modules/music/music.routes.js';
 import { googleRoutes } from './modules/google/google.routes.js';
+import { youtubeOAuthRoutes } from './modules/youtube-oauth/youtube-oauth.routes.js';
 
 export interface BuildAppOptions {
   config?: AppConfig;
@@ -115,6 +116,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(transcriptRoutes, { prefix: '/v1/transcripts', prisma, config });
   await app.register(musicRoutes, { prefix: '/v1/music', prisma, config });
   await app.register(googleRoutes, { prefix: '/v1/google', prisma, config });
+  await app.register(youtubeOAuthRoutes, { prefix: '/v1/integrations/youtube', prisma, config });
 
   app.addHook('onClose', async () => {
     if (ownsPrisma) await prisma.$disconnect();

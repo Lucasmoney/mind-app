@@ -1,10 +1,33 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { Bookmark, BookmarkCheck, Play } from 'lucide-react-native';
 import type { Video } from '@mind/core';
 import { colors, fonts, radius, space } from '@/design/tokens';
 import { Text } from '@/components/ui/Text';
-import { Thumbnail } from './Thumbnail';
+import { Artwork } from './Artwork';
 import { formatDuration, formatViews, relativeDate } from '@/lib/format';
+
+function CardThumbnail({ video, height, quiet }: { video: Video; height: number; quiet?: boolean }) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [video.thumbnailUrl]);
+
+  if (video.thumbnailUrl && !failed) {
+    return (
+      <Image
+        source={{ uri: video.thumbnailUrl }}
+        style={{ width: '100%', height, backgroundColor: colors.surface }}
+        resizeMode="cover"
+        onError={() => setFailed(true)}
+        accessibilityLabel={`Miniatura de ${video.title}`}
+      />
+    );
+  }
+
+  return <Artwork seed={`${video.id}:${video.categoryIds[0] ?? 'mind'}`} height={height} quiet={quiet} />;
+}
 
 interface VideoPosterProps {
   video: Video;
@@ -24,7 +47,7 @@ export function VideoPoster({ video, progress, saved, onPress, onToggleSave, hei
         onPress={onPress}
         style={({ pressed }) => [styles.poster, { opacity: pressed ? 0.85 : 1 }]}
       >
-        <Thumbnail video={video} height={height} />
+        <CardThumbnail video={video} height={height} />
         {video.durationSeconds > 0 ? (
           <View style={styles.duration}>
             <Text style={{ fontFamily: fonts.medium, fontSize: 10, color: colors.text }}>
@@ -95,7 +118,7 @@ export function VideoRow({ video, index, progress, saved, onPress, onToggleSave 
         </Text>
       ) : null}
       <View style={styles.thumb}>
-        <Thumbnail video={video} height={64} quiet />
+        <CardThumbnail video={video} height={64} quiet />
         {video.durationSeconds > 0 ? (
           <View style={styles.durationSmall}>
             <Text style={{ fontFamily: fonts.medium, fontSize: 9, color: colors.text }}>

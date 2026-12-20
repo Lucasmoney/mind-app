@@ -44,8 +44,10 @@ export const conflict = (code: string, message: string, details?: ErrorDetails):
 export const unprocessable = (code: string, message: string, details?: ErrorDetails): AppError =>
   new AppError(422, code, message, details);
 
-export const tooManyRequests = (message = 'Muitas requisições. Tente novamente em instantes.'): AppError =>
-  new AppError(429, 'rate_limited', message);
+export const tooManyRequests = (
+  message = 'Muitas requisições. Tente novamente em instantes.',
+  details?: ErrorDetails,
+): AppError => new AppError(429, 'rate_limited', message, details);
 
 export const upstreamError = (message: string, details?: ErrorDetails): AppError =>
   new AppError(502, 'upstream_error', message, details);

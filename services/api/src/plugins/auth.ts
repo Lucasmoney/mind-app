@@ -14,6 +14,7 @@ declare module 'fastify' {
   interface FastifyInstance {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     authenticateOptional: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    optionalAuthenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
   interface FastifyRequest {
     userId: string;
@@ -45,7 +46,7 @@ export async function registerAuth(app: FastifyInstance, config: AppConfig): Pro
     request.userId = request.user.sub;
   });
 
-  app.decorate('authenticateOptional', async (request: FastifyRequest, _reply: FastifyReply) => {
+  const optionalAuthHandler = async (request: FastifyRequest, _reply: FastifyReply) => {
     if (!request.headers.authorization) {
       request.userId = '';
       return;
@@ -56,7 +57,10 @@ export async function registerAuth(app: FastifyInstance, config: AppConfig): Pro
     } catch {
       request.userId = '';
     }
-  });
+  };
+
+  app.decorate('authenticateOptional', optionalAuthHandler);
+  app.decorate('optionalAuthenticate', optionalAuthHandler);
 }
 
 /** Re-exported so route modules can type their `preHandler` arrays. */

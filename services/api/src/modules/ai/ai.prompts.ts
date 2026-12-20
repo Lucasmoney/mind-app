@@ -83,6 +83,52 @@ export function summaryMetadataPrompt(mode: SummaryMode, video: VideoContext): s
   ].join('\n\n');
 }
 
+export function explainMetadataPrompt(concept: string, style: string, video: VideoContext): string {
+  return [
+    GROUNDING_RULES,
+    'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
+    'Deixe explícito na primeira frase que a explicação se limita aos metadados do vídeo e ao contexto geral do tema citado, sem acesso ao conteúdo completo do vídeo. NÃO cite timestamps.',
+    EXPLAIN_STYLES[style] ?? EXPLAIN_STYLES.simple,
+    `Explique o conceito "${concept}" relacionando apenas com o que consta nos metadados abaixo.`,
+    `Metadados do vídeo:\n${videoContextBlock(video)}`,
+  ].join('\n\n');
+}
+
+export function mindMapMetadataPrompt(video: VideoContext): string {
+  return [
+    GROUNDING_RULES,
+    'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
+    'Monte um mapa mental preliminar baseado apenas nos temas declarados no título e na descrição, sem inventar momentos do vídeo.',
+    jsonShape('{"title": string, "nodes": [{"id": string, "label": string, "parentId"?: string}]}'),
+    'Use ids curtos e estáveis (ex.: "root", "n1", "n1-a"). Todo nó, exceto a raiz, deve ter parentId apontando para um nó existente.',
+    `Metadados do vídeo:\n${videoContextBlock(video)}`,
+  ].join('\n\n');
+}
+
+export function quizMetadataPrompt(video: VideoContext): string {
+  return [
+    GROUNDING_RULES,
+    'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
+    'Crie um quiz diagnóstico preliminar de 3 a 5 perguntas sobre os tópicos declarados nos metadados, deixando claro na explicação que se trata de verificação baseada nos metadados (não no vídeo completo), e NÃO inclua timestampSeconds.',
+    jsonShape(
+      '{"title": string, "questions": [{"id": string, "type": "multiple_choice" | "true_false" | "open", "prompt": string, "explanation": string, "options"?: string[], "correctOptionIndex"?: number, "correct"?: boolean, "expectedIdeas"?: string[]}]}',
+    ),
+    `Metadados do vídeo:\n${videoContextBlock(video)}`,
+  ].join('\n\n');
+}
+
+export function applyTodayMetadataPrompt(video: VideoContext): string {
+  return [
+    GROUNDING_RULES,
+    'ATENÇÃO: NÃO há transcrição disponível. Analise SOMENTE o título, o canal e a descrição.',
+    'Sugira de 2 a 4 ações pequenas e práticas para HOJE com base apenas no tema declarado nos metadados, deixando claro no headline que a análise se limita ao título e à descrição.',
+    jsonShape(
+      '{"headline": string, "suggestions": [{"title": string, "detail": string, "minutes": number, "categoryId"?: string}]}',
+    ),
+    `Metadados do vídeo:\n${videoContextBlock(video)}`,
+  ].join('\n\n');
+}
+
 const EXPLAIN_STYLES: Record<string, string> = {
   simple: 'Explique em linguagem simples, como para alguém sem base no assunto.',
   examples: 'Explique usando os exemplos concretos que aparecem na transcrição.',

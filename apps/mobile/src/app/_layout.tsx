@@ -7,6 +7,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
 import { colors } from '@/design/tokens';
 import { ToastHost } from '@/components/ui/ToastHost';
+import { UpdateHost } from '@/components/ui/UpdateHost';
 import { useSessionStore } from '@/state/session';
 import { useLibraryStore } from '@/state/library';
 import { useContentStore } from '@/state/content';
@@ -73,8 +74,11 @@ export default function RootLayout() {
         <Stack.Screen name="channel/[id]" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="compare" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="google" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="youtube-connect" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="my-channels" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <ToastHost />
+      <UpdateHost />
     </SafeAreaProvider>
   );
 }

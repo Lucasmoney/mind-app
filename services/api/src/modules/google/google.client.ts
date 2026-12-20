@@ -105,8 +105,13 @@ export class GoogleApiError extends Error {
 
 export interface GoogleOAuthClient {
   isConfigured(): boolean;
-  buildAuthorizationUrl(input: { state: string; codeChallenge: string; scopes?: readonly string[] }): string;
-  exchangeCode(input: { code: string; codeVerifier: string }): Promise<GoogleTokenSet>;
+  buildAuthorizationUrl(input: {
+    state: string;
+    codeChallenge: string;
+    scopes?: readonly string[];
+    redirectUri?: string;
+  }): string;
+  exchangeCode(input: { code: string; codeVerifier: string; redirectUri?: string }): Promise<GoogleTokenSet>;
   refreshAccessToken(refreshToken: string): Promise<GoogleTokenSet>;
   revokeToken(token: string): Promise<void>;
   getUserInfo(accessToken: string): Promise<GoogleUserInfo>;
@@ -167,15 +172,23 @@ export function createGoogleOAuthClient(options: GoogleOAuthClientOptions): Goog
     return Boolean(clientId && clientSecret && redirectUri);
   }
 
-  function requireConfig(): { clientId: string; clientSecret: string; redirectUri: string } {
-    if (!clientId || !clientSecret || !redirectUri) {
+  function requireClientCredentials(): { clientId: string; clientSecret: string } {
+    if (!clientId || !clientSecret) {
       throw new GoogleOAuthError('not_configured', 'OAuth do Google não configurado no servidor.');
     }
-    return { clientId, clientSecret, redirectUri };
+    return { clientId, clientSecret };
+  }
+
+  function requireRedirectUri(override?: string): string {
+    const uri = override ?? redirectUri;
+    if (!uri) {
+      throw new GoogleOAuthError('not_configured', 'OAuth do Google não configurado no servidor.');
+    }
+    return uri;
   }
 
   async function tokenRequest(params: Record<string, string>): Promise<GoogleTokenSet> {
-    const config = requireConfig();
+    const config = requireClientCredentials();
     let response: Response;
     try {
       response = await fetchImpl(GOOGLE_TOKEN_ENDPOINT, {
@@ -206,10 +219,11 @@ export function createGoogleOAuthClient(options: GoogleOAuthClientOptions): Goog
     isConfigured,
 
     buildAuthorizationUrl(input) {
-      const config = requireConfig();
+      const config = requireClientCredentials();
+      const targetRedirectUri = requireRedirectUri(input.redirectUri);
       const url = new URL(GOOGLE_AUTH_ENDPOINT);
       url.searchParams.set('client_id', config.clientId);
-      url.searchParams.set('redirect_uri', config.redirectUri);
+      url.searchParams.set('redirect_uri', targetRedirectUri);
       url.searchParams.set('response_type', 'code');
       url.searchParams.set('scope', (input.scopes ?? GOOGLE_OAUTH_SCOPES).join(' '));
       url.searchParams.set('state', input.state);
@@ -222,12 +236,12 @@ export function createGoogleOAuthClient(options: GoogleOAuthClientOptions): Goog
     },
 
     exchangeCode(input) {
-      const config = requireConfig();
+      const targetRedirectUri = requireRedirectUri(input.redirectUri);
       return tokenRequest({
         grant_type: 'authorization_code',
         code: input.code,
         code_verifier: input.codeVerifier,
-        redirect_uri: config.redirectUri,
+        redirect_uri: targetRedirectUri,
       });
     },
 

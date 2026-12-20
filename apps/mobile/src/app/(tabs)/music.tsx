@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
+  ArrowUp,
   ExternalLink,
   Heart,
   ListMusic,
+  Music,
   Pause,
   Play,
   Plus,
@@ -33,6 +35,7 @@ import { useEconomyStore } from '@/state/economy';
 import { useMusicStore } from '@/state/music';
 import { useUiStore } from '@/state/ui';
 import { useMusicPlayer } from '@/components/music/MusicProvider';
+import { syncMusicReferences } from '@/services/syncService';
 import { formatDuration } from '@/lib/format';
 
 function MusicSeek({
@@ -74,6 +77,7 @@ export default function MusicScreen() {
   const references = useMusicStore((state) => state.references);
   const addReference = useMusicStore((state) => state.addReference);
   const removeReference = useMusicStore((state) => state.removeReference);
+  const moveReferenceUp = useMusicStore((state) => state.moveReferenceUp);
   const showToast = useUiStore((state) => state.showToast);
   const queue = useMusicStore((state) => state.queue);
   const setQueue = useMusicStore((state) => state.setQueue);
@@ -84,11 +88,29 @@ export default function MusicScreen() {
   const player = useMusicPlayer();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [refFilter, setRefFilter] = useState<'all' | 'playlist' | 'track'>('all');
+  const [referenceSheet, setReferenceSheet] = useState(false);
   const [referenceUrl, setReferenceUrl] = useState('');
   const [referenceTitle, setReferenceTitle] = useState('');
+  const [referenceArtist, setReferenceArtist] = useState('');
   const [playlistSheet, setPlaylistSheet] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
   const [trackToAdd, setTrackToAdd] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    void syncMusicReferences();
+  }, []);
+
+  const visibleReferences = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    return references.filter((ref) => {
+      const isPlaylist = ref.url.includes('list=') || ref.url.includes('/playlist');
+      if (refFilter === 'playlist' && !isPlaylist) return false;
+      if (refFilter === 'track' && isPlaylist) return false;
+      if (!term) return true;
+      return `${ref.title} ${ref.artist ?? ''} ${ref.url}`.toLocaleLowerCase().includes(term);
+    });
+  }, [references, refFilter, query]);
 
   const filterIds = useMemo(() => {
     if (filter === 'all') return null;
@@ -338,70 +360,141 @@ export default function MusicScreen() {
 
       <View style={{ paddingHorizontal: 20, marginTop: space.xxl, gap: 12 }}>
         <SectionHeader
-          title="Fora do MIND"
-          subtitle="O YouTube Music não oferece API pública de reprodução. Aqui você abre links oficiais e guarda referências."
+          title="YouTube Music (Serviço Externo)"
+          subtitle="Referências oficiais abertas diretamente no app ou site do YouTube Music."
+          actionLabel="Nova referência"
+          onAction={() => setReferenceSheet(true)}
         />
-        <Button
-          label="Abrir YouTube Music"
-          variant="secondary"
-          size="sm"
-          icon={<ExternalLink size={13} color={colors.text} strokeWidth={1.5} />}
-          onPress={() => void Linking.openURL('https://music.youtube.com').catch(() => undefined)}
+        <Notice
+          title="Reprodução externa oficial"
+          body="A reprodução comercial ocorre exclusivamente no aplicativo ou site oficial do YouTube Music. O MIND não simula streaming nem reproduz vídeos do YouTube em segundo plano."
+          icon={<Music size={15} color={colors.textMuted} strokeWidth={1.5} />}
         />
-        <Field
-          value={referenceUrl}
-          onChangeText={setReferenceUrl}
-          placeholder="Cole um link do YouTube Music / YouTube"
-          autoCapitalize="none"
-          keyboardType="url"
-        />
-        <Field
-          value={referenceTitle}
-          onChangeText={setReferenceTitle}
-          placeholder="Título (opcional)"
-          maxLength={80}
-        />
-        <Button
-          label="Salvar referência"
-          size="sm"
-          onPress={() => {
-            const ok = addReference({ url: referenceUrl, title: referenceTitle });
-            if (!ok) {
-              showToast('Link inválido. Use um link do YouTube ou YouTube Music.', 'error');
-              return;
-            }
-            setReferenceUrl('');
-            setReferenceTitle('');
-            showToast('Referência salva na sua biblioteca musical.');
-          }}
-          disabled={!referenceUrl.trim()}
-        />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          <Button
+            label="Abrir YouTube Music"
+            variant="secondary"
+            size="sm"
+            icon={<ExternalLink size={13} color={colors.text} strokeWidth={1.5} />}
+            onPress={() => void Linking.openURL('https://music.youtube.com').catch(() => undefined)}
+          />
+          <Button
+            label="Salvar referência"
+            size="sm"
+            icon={<Plus size={13} color={colors.black} strokeWidth={1.8} />}
+            onPress={() => setReferenceSheet(true)}
+          />
+        </View>
+
         {references.length > 0 ? (
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+            <Chip label="Todas" selected={refFilter === 'all'} onPress={() => setRefFilter('all')} />
+            <Chip label="Playlists" selected={refFilter === 'playlist'} onPress={() => setRefFilter('playlist')} />
+            <Chip label="Músicas" selected={refFilter === 'track'} onPress={() => setRefFilter('track')} />
+          </View>
+        ) : null}
+
+        {visibleReferences.length > 0 ? (
           <View style={{ gap: 2 }}>
-            {references.map((reference) => (
-              <View
-                key={reference.id}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.line }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text variant="small" numberOfLines={1}>{reference.title}</Text>
-                  <Text variant="caption" color={colors.textMuted} numberOfLines={1}>{reference.url}</Text>
+            {visibleReferences.map((reference, index) => {
+              const isPlaylist = reference.url.includes('list=') || reference.url.includes('/playlist');
+              return (
+                <View
+                  key={reference.id}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.line }}
+                >
+                  <Pressable
+                    style={{ flex: 1, gap: 2 }}
+                    onPress={() => void Linking.openURL(reference.url).catch(() => undefined)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Abrir ${reference.title} no YouTube Music`}
+                  >
+                    <Text variant="small" style={{ fontFamily: fonts.medium }} numberOfLines={1}>
+                      {reference.title}
+                    </Text>
+                    <Text variant="caption" color={colors.textMuted} numberOfLines={1}>
+                      {[reference.artist, isPlaylist ? 'Playlist' : 'YouTube Music'].filter(Boolean).join(' · ')}
+                    </Text>
+                  </Pressable>
+                  {index > 0 ? (
+                    <Pressable onPress={() => moveReferenceUp(reference.id)} hitSlop={8} accessibilityLabel="Mover para cima">
+                      <ArrowUp size={14} color={colors.textMuted} strokeWidth={1.5} />
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={() => void Linking.openURL(reference.url).catch(() => undefined)}
+                    hitSlop={8}
+                    accessibilityLabel="Abrir no YouTube Music"
+                  >
+                    <ExternalLink size={15} color={colors.textSecondary} strokeWidth={1.5} />
+                  </Pressable>
+                  <Pressable onPress={() => removeReference(reference.id)} hitSlop={8} accessibilityLabel="Remover referência">
+                    <Trash2 size={15} color={colors.textMuted} strokeWidth={1.5} />
+                  </Pressable>
                 </View>
-                <Pressable onPress={() => void Linking.openURL(reference.url).catch(() => undefined)} hitSlop={8} accessibilityLabel="Abrir link">
-                  <ExternalLink size={15} color={colors.textSecondary} strokeWidth={1.5} />
-                </Pressable>
-                <Pressable onPress={() => removeReference(reference.id)} hitSlop={8} accessibilityLabel="Remover referência">
-                  <Trash2 size={15} color={colors.textMuted} strokeWidth={1.5} />
-                </Pressable>
-              </View>
-            ))}
+              );
+            })}
           </View>
         ) : (
           <Text variant="caption" color={colors.textMuted}>
-            Nenhuma referência salva. Cole um link para guardar uma música ou playlist.
+            {references.length === 0
+              ? 'Nenhuma referência salva. Salve links do YouTube Music para abrir rapidamente no serviço oficial.'
+              : 'Nenhuma referência corresponde ao filtro atual.'}
           </Text>
         )}
       </View>
+
+      <Sheet
+        visible={referenceSheet}
+        onClose={() => setReferenceSheet(false)}
+        title="Referência do YouTube Music"
+      >
+        <View style={{ gap: 12, paddingBottom: 16 }}>
+          <Field
+            label="Título"
+            value={referenceTitle}
+            onChangeText={setReferenceTitle}
+            placeholder="Ex.: Focus Beats / Lo-fi Study"
+            maxLength={120}
+          />
+          <Field
+            label="Artista ou descrição (opcional)"
+            value={referenceArtist}
+            onChangeText={setReferenceArtist}
+            placeholder="Ex.: Playlist de concentração"
+            maxLength={120}
+          />
+          <Field
+            label="Link oficial"
+            value={referenceUrl}
+            onChangeText={setReferenceUrl}
+            placeholder="https://music.youtube.com/..."
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+          />
+          <Button
+            label="Salvar referência"
+            disabled={!referenceUrl.trim() || !referenceTitle.trim()}
+            onPress={() => {
+              const ok = addReference({
+                url: referenceUrl,
+                title: referenceTitle,
+                ...(referenceArtist.trim() ? { artist: referenceArtist.trim() } : {}),
+              });
+              if (!ok) {
+                showToast('Link inválido. Use uma URL do YouTube Music (https://music.youtube.com/...).', 'error');
+                return;
+              }
+              setReferenceUrl('');
+              setReferenceTitle('');
+              setReferenceArtist('');
+              setReferenceSheet(false);
+              showToast('Referência salva na sua biblioteca.');
+            }}
+          />
+        </View>
+      </Sheet>
 
       <View style={{ paddingHorizontal: 20, marginTop: space.xxl }}>
         <Notice

@@ -7,9 +7,12 @@ import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { Field } from '@/components/ui/Field';
 import { Text } from '@/components/ui/Text';
-import { aiExplain } from './service';
+import { aiExplain, type AiVideoContext } from './service';
 import { terms } from '@mind/core';
 import { AiErrorNotice } from './AiErrorNotice';
+import { useEconomyStore } from '@/state/economy';
+import { useLibraryStore } from '@/state/library';
+import { useUiStore } from '@/state/ui';
 
 const STYLES = [
   { id: 'simple', label: 'Simples' },
@@ -21,41 +24,80 @@ const STYLES = [
 ] as const;
 
 interface Props {
-  transcript: Transcript;
+  videoId?: string;
+  categoryId?: string;
+  transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function ExplainPanel({ transcript }: Props) {
+export function ExplainPanel({ videoId, categoryId, transcript, video }: Props) {
   const [concept, setConcept] = useState('');
   const [style, setStyle] = useState<(typeof STYLES)[number]['id']>('simple');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ChatAnswer | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<AiFailure | null>(null);
+  const addNote = useLibraryStore((state) => state.addNote);
+  const award = useEconomyStore((state) => state.award);
+  const showToast = useUiStore((state) => state.showToast);
 
   const suggestions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const segment of transcript.segments) {
-      for (const term of terms(segment.text)) counts.set(term, (counts.get(term) ?? 0) + 1);
+    if (transcript) {
+      for (const segment of transcript.segments) {
+        for (const term of terms(segment.text)) counts.set(term, (counts.get(term) ?? 0) + 1);
+      }
+    } else if (video) {
+      for (const term of terms(`${video.title} ${video.description}`)) {
+        counts.set(term, (counts.get(term) ?? 0) + 1);
+      }
     }
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([term]) => term);
-  }, [transcript]);
+  }, [transcript, video]);
 
   const run = async () => {
     if (!concept.trim()) return;
     setLoading(true);
     setError(null);
-    const outcome = await aiExplain(transcript, concept.trim(), style);
+    const outcome = await aiExplain(transcript, concept.trim(), style, videoId ?? video?.id, video);
     setLoading(false);
-    if (outcome.ok) setResult(outcome.value);
-    else setError(outcome.error);
+    if (outcome.ok) {
+      setResult(outcome.value);
+      setNotice(outcome.grounding === 'metadata_only' || outcome.mode === 'local_extractive' ? outcome.notice : null);
+    } else {
+      setError(outcome.error);
+    }
+  };
+
+  const saveAsNote = () => {
+    if (!result) return;
+    const note = addNote({
+      ...(videoId ?? video?.id ? { videoId: videoId ?? video?.id } : {}),
+      title: `Explicação: ${concept.trim() || video?.title || 'Conceito'}`,
+      body: result.answer,
+      tags: ['explicacao', 'mind-ai'],
+    });
+    const reward = award({
+      activity: 'note',
+      contentId: note.id,
+      ...(categoryId ? { categoryId } : {}),
+    });
+    if (reward.ok && reward.granted) {
+      showToast(`Anotação salva: +${reward.granted.xp} XP · +${reward.granted.coins} moedas`, 'reward');
+    } else {
+      showToast('Explicação salva como anotação.');
+    }
   };
 
   return (
     <View style={{ gap: 14 }}>
       <Text variant="small" color={colors.textMuted}>
-        Escolha um conceito do vídeo e peça outra explicação. O Mind AI responde apenas com o que está na transcrição.
+        {transcript
+          ? 'Escolha um conceito do vídeo e peça outra explicação. O Mind AI responde apenas com o que está na transcrição.'
+          : 'Sem transcrição, a explicação se limita ao que aparece no título e na descrição públicos.'}
       </Text>
       <Field
         value={concept}
@@ -80,6 +122,7 @@ export function ExplainPanel({ transcript }: Props) {
 
       {result ? (
         <View style={{ gap: 10, borderWidth: 1, borderColor: colors.line, borderRadius: 12, padding: 14, backgroundColor: colors.surface }}>
+          {notice ? <Text variant="caption" color={colors.textMuted}>{notice}</Text> : null}
           <Text variant="small">{result.answer}</Text>
           {result.references.length ? (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -92,6 +135,7 @@ export function ExplainPanel({ transcript }: Props) {
               ))}
             </View>
           ) : null}
+          <Button label="Salvar como anotação" size="sm" variant="secondary" onPress={saveAsNote} />
         </View>
       ) : null}
     </View>

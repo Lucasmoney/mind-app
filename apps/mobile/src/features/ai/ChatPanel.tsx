@@ -6,9 +6,11 @@ import { colors, radius } from '@/design/tokens';
 import { Text } from '@/components/ui/Text';
 import { Field } from '@/components/ui/Field';
 import { IconButton } from '@/components/ui/IconButton';
-import { aiChat } from './service';
+import { aiChat, type AiVideoContext } from './service';
 import { AiErrorNotice } from './AiErrorNotice';
+import { useEconomyStore } from '@/state/economy';
 import { useLibraryStore } from '@/state/library';
+import { useUiStore } from '@/state/ui';
 import { uid } from '@/lib/format';
 
 const SUGGESTIONS = [
@@ -18,15 +20,26 @@ const SUGGESTIONS = [
   'Em que momento do vídeo isso foi explicado?',
 ];
 
+const METADATA_SUGGESTIONS = [
+  'Qual é o tema central anunciado no título?',
+  'O que a descrição pública promete explicar?',
+  'Quais conceitos aparecem nos metadados?',
+];
+
 interface Props {
   videoId: string;
-  transcript: Transcript;
+  categoryId?: string;
+  transcript: Transcript | null;
+  video?: AiVideoContext;
 }
 
-export function ChatPanel({ videoId, transcript }: Props) {
+export function ChatPanel({ videoId, categoryId, transcript, video }: Props) {
   const conversations = useLibraryStore((state) => state.conversations);
   const appendMessage = useLibraryStore((state) => state.appendMessage);
   const clearConversation = useLibraryStore((state) => state.clearConversation);
+  const addNote = useLibraryStore((state) => state.addNote);
+  const award = useEconomyStore((state) => state.award);
+  const showToast = useUiStore((state) => state.showToast);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
@@ -53,7 +66,7 @@ export function ChatPanel({ videoId, transcript }: Props) {
     const history = messages
       .filter((message) => message.role !== 'system')
       .map((message) => ({ role: message.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: message.content }));
-    const outcome = await aiChat(transcript, trimmed, history);
+    const outcome = await aiChat(transcript, trimmed, history, videoId, video);
     setLoading(false);
     if (!outcome.ok) {
       setError(outcome.error);
@@ -72,15 +85,38 @@ export function ChatPanel({ videoId, transcript }: Props) {
     });
   };
 
+  const saveReplyAsNote = (content: string) => {
+    const note = addNote({
+      videoId,
+      title: `Chat: ${video?.title ?? videoId}`,
+      body: content,
+      tags: ['chat', 'mind-ai'],
+    });
+    const reward = award({
+      activity: 'note',
+      contentId: note.id,
+      ...(categoryId ? { categoryId } : {}),
+    });
+    if (reward.ok && reward.granted) {
+      showToast(`Anotação salva: +${reward.granted.xp} XP · +${reward.granted.coins} moedas`, 'reward');
+    } else {
+      showToast('Resposta salva como anotação.');
+    }
+  };
+
+  const suggestions = transcript ? SUGGESTIONS : METADATA_SUGGESTIONS;
+
   return (
     <View style={{ gap: 16 }}>
       {messages.length === 0 ? (
         <View style={{ gap: 10 }}>
           <Text variant="small" color={colors.textMuted}>
-            Pergunte sobre este vídeo. As respostas citam a transcrição e, quando possível, o minuto.
+            {transcript
+              ? 'Pergunte sobre este vídeo. As respostas citam a transcrição e, quando possível, o minuto.'
+              : 'Sem transcrição, o chat responde apenas com base no título e na descrição públicos.'}
           </Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {SUGGESTIONS.map((suggestion) => (
+            {suggestions.map((suggestion) => (
               <Pressable
                 key={suggestion}
                 onPress={() => void send(suggestion)}
@@ -134,6 +170,11 @@ export function ChatPanel({ videoId, transcript }: Props) {
                   </View>
                 ))}
               </View>
+            ) : null}
+            {message.role === 'assistant' ? (
+              <Pressable onPress={() => saveReplyAsNote(message.content)} style={{ alignSelf: 'flex-start' }}>
+                <Text variant="caption" color={colors.textMuted}>Salvar como anotação</Text>
+              </Pressable>
             ) : null}
           </View>
         ))}
