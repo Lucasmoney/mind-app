@@ -1,12 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { parseSubtitleText, type TranscriptSegment } from '@mind/core';
 import type { GoogleOAuthSettings } from '../../config.js';
-import { AppError, badRequest, conflict, forbidden, serviceUnavailable } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, forbidden, serviceUnavailable, unprocessable } from '../../lib/errors.js';
 import {
   GoogleApiError,
   GoogleOAuthError,
   type GoogleOAuthClient,
   type GoogleTokenSet,
   type YouTubeApiClient,
+  type YoutubeCaptionTrack,
 } from '../google/google.client.js';
 import { TokenCipherError, type TokenCipher } from '../google/token-cipher.js';
 import type {
@@ -73,6 +75,33 @@ export function youtubeOAuthSetupRequirement(
 
 function splitScopes(scope: string | null | undefined): string[] {
   return (scope ?? '').split(' ').filter(Boolean);
+}
+
+function selectCaptionTrack(
+  tracks: YoutubeCaptionTrack[],
+  preferredLanguage?: string,
+): YoutubeCaptionTrack | undefined {
+  if (tracks.length === 0) return undefined;
+  const nonDraft = tracks.filter((track) => !track.isDraft);
+  const candidates = nonDraft.length > 0 ? nonDraft : tracks;
+
+  if (preferredLanguage) {
+    const pref = preferredLanguage.toLowerCase();
+    const exactNonAsr = candidates.find(
+      (track) => track.language?.toLowerCase() === pref && track.trackKind !== 'ASR',
+    );
+    if (exactNonAsr) return exactNonAsr;
+    const exactAny = candidates.find((track) => track.language?.toLowerCase() === pref);
+    if (exactAny) return exactAny;
+    const prefixNonAsr = candidates.find(
+      (track) => track.language?.toLowerCase().startsWith(pref) && track.trackKind !== 'ASR',
+    );
+    if (prefixNonAsr) return prefixNonAsr;
+    const prefixAny = candidates.find((track) => track.language?.toLowerCase().startsWith(pref));
+    if (prefixAny) return prefixAny;
+  }
+
+  return candidates.find((track) => track.trackKind !== 'ASR') ?? candidates[0];
 }
 
 export function createYoutubeOAuthService(deps: YoutubeOAuthServiceDeps) {
@@ -294,6 +323,9 @@ export function createYoutubeOAuthService(deps: YoutubeOAuthServiceDeps) {
       try {
         return await call(renewed);
       } catch (retryError) {
+        if (retryError instanceof GoogleApiError && !retryError.isUnauthorized) {
+          throw retryError;
+        }
         throw upstreamError(retryError);
       }
     }
@@ -337,7 +369,86 @@ export function createYoutubeOAuthService(deps: YoutubeOAuthServiceDeps) {
     }
   }
 
-  return { status, authUrl, exchange, disconnect, subscriptions, playlists };
+  async function captions(
+    userId: string,
+    input: { videoId: string; language?: string },
+  ): Promise<{
+    videoId: string;
+    language: string | null;
+    source: 'youtube_official_oauth';
+    segments: TranscriptSegment[];
+  }> {
+    const account = await repository.findAccountByUserId(userId);
+    if (!account || (!account.accessTokenEnc && !account.refreshTokenEnc)) {
+      throw new AppError(
+        400,
+        'youtube_not_connected',
+        'Conecte sua conta Google/YouTube primeiro (GET /v1/integrations/youtube/auth-url).',
+      );
+    }
+
+    if (!youtube.listCaptions || !youtube.downloadCaption) {
+      throw serviceUnavailable('youtube_captions_unsupported', 'Cliente YouTube sem suporte a legendas.');
+    }
+
+    const video = (await repository.findVideoByIdOrYoutubeId?.(input.videoId)) ?? null;
+    const youtubeVideoId = video?.youtubeId ?? input.videoId;
+
+    let result: { track: YoutubeCaptionTrack; srt: string };
+    try {
+      result = await withAccessToken(account, async (accessToken) => {
+        const tracks = await youtube.listCaptions!(accessToken, youtubeVideoId);
+        const track = selectCaptionTrack(tracks, input.language);
+        if (!track) {
+          throw new AppError(404, 'captions_not_found', 'Nenhuma faixa de legenda encontrada para este vídeo.');
+        }
+        const srt = await youtube.downloadCaption!(accessToken, track.id);
+        return { track, srt };
+      });
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'youtube_not_connected') {
+        throw new AppError(400, 'youtube_not_connected', error.message);
+      }
+      if (error instanceof GoogleApiError) {
+        if (error.statusCode === 403) {
+          throw unprocessable(
+            'captions_forbidden_third_party',
+            'A API oficial do YouTube libera download automático de legendas apenas para vídeos do próprio canal conectado. Para vídeos de terceiros, cole a transcrição ou importe um arquivo SRT/VTT.',
+          );
+        }
+        if (error.statusCode === 404) {
+          throw new AppError(404, 'captions_not_found', 'Nenhuma faixa de legenda encontrada para este vídeo.');
+        }
+        throw upstreamError(error);
+      }
+      throw error;
+    }
+
+    const parsed = parseSubtitleText(result.srt);
+    if (!parsed || parsed.segments.length === 0) {
+      throw new AppError(422, 'captions_not_found', 'A faixa de legenda oficial retornou vazia ou inválida.');
+    }
+
+    const language = result.track.language ?? input.language ?? null;
+
+    if (video && repository.upsertOfficialTranscript) {
+      await repository.upsertOfficialTranscript({
+        userId,
+        videoId: video.id,
+        language,
+        segments: parsed.segments,
+      });
+    }
+
+    return {
+      videoId: input.videoId,
+      language,
+      source: 'youtube_official_oauth',
+      segments: parsed.segments,
+    };
+  }
+
+  return { status, authUrl, exchange, disconnect, subscriptions, playlists, captions };
 }
 
 export type YoutubeOAuthService = ReturnType<typeof createYoutubeOAuthService>;

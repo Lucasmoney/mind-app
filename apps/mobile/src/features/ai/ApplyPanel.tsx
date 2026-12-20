@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import type { AiFailure, ApplyTodayPlan, Transcript } from '@mind/core';
@@ -17,15 +17,17 @@ interface Props {
   categoryId?: string;
   transcript: Transcript | null;
   video?: AiVideoContext;
+  autoRun?: boolean;
 }
 
-export function ApplyPanel({ videoId, categoryId, transcript, video }: Props) {
+export function ApplyPanel({ videoId, categoryId, transcript, video, autoRun }: Props) {
   const router = useRouter();
   const [plan, setPlan] = useState<ApplyTodayPlan | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
   const [created, setCreated] = useState<string[]>([]);
+  const autoRanRef = useRef(false);
   const createMission = useEconomyStore((state) => state.createMissionFromSuggestion);
   const award = useEconomyStore((state) => state.award);
   const addNote = useLibraryStore((state) => state.addNote);
@@ -43,6 +45,13 @@ export function ApplyPanel({ videoId, categoryId, transcript, video }: Props) {
       setError(outcome.error);
     }
   };
+
+  useEffect(() => {
+    if (autoRun && !autoRanRef.current) {
+      autoRanRef.current = true;
+      void generate();
+    }
+  }, [autoRun]);
 
   const makeMission = (suggestion: ApplyTodayPlan['suggestions'][number]) => {
     const mission = createMission({

@@ -59,3 +59,6 @@ export function parseSubtitles(raw: string): ParsedSubtitles | null {
   if (segments.length === 0) return null;
   return { format, segments: segments.sort((a, b) => a.startSeconds - b.startSeconds) };
 }
+
+/** Alias used by API integrations to parse SRT/VTT subtitle text into segments. */
+export const parseSubtitleText = parseSubtitles;

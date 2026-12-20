@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import type { AiFailure, MindMapDraft, Transcript } from '@mind/core';
@@ -18,9 +18,10 @@ interface Props {
   categoryId?: string;
   transcript: Transcript | null;
   video?: AiVideoContext;
+  autoRun?: boolean;
 }
 
-export function MindMapPanel({ videoId, categoryId, transcript, video }: Props) {
+export function MindMapPanel({ videoId, categoryId, transcript, video, autoRun }: Props) {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const [draft, setDraft] = useState<MindMapDraft | null>(null);
@@ -28,6 +29,7 @@ export function MindMapPanel({ videoId, categoryId, transcript, video }: Props) 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<AiFailure | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  const autoRanRef = useRef(false);
   const addMindMap = useLibraryStore((state) => state.addMindMap);
   const award = useEconomyStore((state) => state.award);
   const showToast = useUiStore((state) => state.showToast);
@@ -45,6 +47,13 @@ export function MindMapPanel({ videoId, categoryId, transcript, video }: Props) 
       setError(outcome.error);
     }
   };
+
+  useEffect(() => {
+    if (autoRun && !autoRanRef.current) {
+      autoRanRef.current = true;
+      void generate();
+    }
+  }, [autoRun]);
 
   const save = () => {
     if (!draft) return;

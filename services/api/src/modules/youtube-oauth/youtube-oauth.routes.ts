@@ -7,6 +7,8 @@ import { createTokenCipher } from '../google/token-cipher.js';
 import { createYoutubeOAuthRepository } from './youtube-oauth.repository.js';
 import {
   youtubeAuthUrlQuerySchema,
+  youtubeCaptionsBodySchema,
+  youtubeCaptionsParamsSchema,
   youtubeExchangeBodySchema,
   youtubeOAuthListQuerySchema,
 } from './youtube-oauth.schemas.js';
@@ -59,5 +61,14 @@ export const youtubeOAuthRoutes: FastifyPluginAsync<YoutubeOAuthRoutesOptions> =
   app.get('/playlists', { config: { rateLimit: rateLimit(60) } }, async (request) => {
     const query = parseWith(youtubeOAuthListQuerySchema, request.query);
     return service.playlists(request.userId, query);
+  });
+
+  app.post('/captions/:videoId', { config: { rateLimit: rateLimit(30) } }, async (request) => {
+    const params = parseWith(youtubeCaptionsParamsSchema, request.params);
+    const body = parseWith(youtubeCaptionsBodySchema, request.body);
+    return service.captions(request.userId, {
+      videoId: params.videoId,
+      ...(body?.language ? { language: body.language } : {}),
+    });
   });
 };

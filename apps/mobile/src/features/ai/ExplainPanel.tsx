@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { AiFailure, ChatAnswer, Transcript } from '@mind/core';
 import { formatTimestamp } from '@mind/core';
@@ -28,15 +28,17 @@ interface Props {
   categoryId?: string;
   transcript: Transcript | null;
   video?: AiVideoContext;
+  autoRun?: boolean;
 }
 
-export function ExplainPanel({ videoId, categoryId, transcript, video }: Props) {
+export function ExplainPanel({ videoId, categoryId, transcript, video, autoRun }: Props) {
   const [concept, setConcept] = useState('');
   const [style, setStyle] = useState<(typeof STYLES)[number]['id']>('simple');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ChatAnswer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<AiFailure | null>(null);
+  const autoRanRef = useRef(false);
   const addNote = useLibraryStore((state) => state.addNote);
   const award = useEconomyStore((state) => state.award);
   const showToast = useUiStore((state) => state.showToast);
@@ -58,11 +60,13 @@ export function ExplainPanel({ videoId, categoryId, transcript, video }: Props) 
       .map(([term]) => term);
   }, [transcript, video]);
 
-  const run = async () => {
-    if (!concept.trim()) return;
+  const run = async (overrideConcept?: string) => {
+    const targetConcept = (overrideConcept ?? concept).trim();
+    if (!targetConcept) return;
+    if (overrideConcept !== undefined) setConcept(targetConcept);
     setLoading(true);
     setError(null);
-    const outcome = await aiExplain(transcript, concept.trim(), style, videoId ?? video?.id, video);
+    const outcome = await aiExplain(transcript, targetConcept, style, videoId ?? video?.id, video);
     setLoading(false);
     if (outcome.ok) {
       setResult(outcome.value);
@@ -71,6 +75,16 @@ export function ExplainPanel({ videoId, categoryId, transcript, video }: Props) 
       setError(outcome.error);
     }
   };
+
+  useEffect(() => {
+    if (autoRun && !autoRanRef.current) {
+      autoRanRef.current = true;
+      const initialConcept = concept.trim() || suggestions[0] || video?.title?.trim() || '';
+      if (initialConcept) {
+        void run(initialConcept);
+      }
+    }
+  }, [autoRun]);
 
   const saveAsNote = () => {
     if (!result) return;

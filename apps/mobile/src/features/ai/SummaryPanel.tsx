@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { AiFailure, SummaryContent, SummaryMode, Transcript } from '@mind/core';
 import { formatTimestamp } from '@mind/core';
@@ -46,14 +46,16 @@ interface Props {
   /** Null means metadata-only analysis (title/description), never a fake summary. */
   transcript: Transcript | null;
   video?: AiVideoContext;
+  autoRun?: boolean;
 }
 
-export function SummaryPanel({ videoId, categoryId, transcript, video }: Props) {
+export function SummaryPanel({ videoId, categoryId, transcript, video, autoRun }: Props) {
   const [mode, setMode] = useState<SummaryMode>('detailed');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AiSuccess<SummaryContent> | null>(null);
   const [error, setError] = useState<AiFailure | null>(null);
   const [saved, setSaved] = useState(false);
+  const autoRanRef = useRef(false);
   const addSummary = useLibraryStore((state) => state.addSummary);
   const addNote = useLibraryStore((state) => state.addNote);
   const award = useEconomyStore((state) => state.award);
@@ -71,6 +73,13 @@ export function SummaryPanel({ videoId, categoryId, transcript, video }: Props) 
       setError(outcome.error);
     }
   };
+
+  useEffect(() => {
+    if (autoRun && !autoRanRef.current) {
+      autoRanRef.current = true;
+      void generate();
+    }
+  }, [autoRun]);
 
   const save = () => {
     if (!result) return;

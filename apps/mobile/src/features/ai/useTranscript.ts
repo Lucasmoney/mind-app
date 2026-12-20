@@ -8,9 +8,15 @@ import {
   type TranscriptSegment,
 } from '@mind/core';
 import { transcriptFor } from '@/data/demo/catalog';
+import { ApiError, apiRequest, getAccessToken, isApiConfigured } from '@/services/apiClient';
 import { pushTranscriptUpload } from '@/services/syncBridge';
 import { useLibraryStore } from '@/state/library';
 import { useUiStore } from '@/state/ui';
+
+export interface OfficialCaptionNotice {
+  kind: 'info' | 'error' | 'success';
+  message: string;
+}
 
 function parsePlainOrTimestampedTranscript(raw: string): TranscriptSegment[] {
   const lines = raw
@@ -87,11 +93,14 @@ export function useTranscript(videoId: string) {
   const removeTranscript = useLibraryStore((state) => state.removeTranscript);
   const showToast = useUiStore((state) => state.showToast);
   const [importing, setImporting] = useState(false);
+  const [fetchingOfficial, setFetchingOfficial] = useState(false);
+  const [officialNotice, setOfficialNotice] = useState<OfficialCaptionNotice | null>(null);
 
   const transcript: Transcript | null = stored ?? transcriptFor(videoId);
 
   const importFile = useCallback(async () => {
     setImporting(true);
+    setOfficialNotice(null);
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: ['text/plain', 'application/x-subrip', 'text/vtt', 'application/octet-stream', '*/*'],
@@ -145,6 +154,7 @@ export function useTranscript(videoId: string) {
         return false;
       }
 
+      setOfficialNotice(null);
       saveTranscript({
         videoId,
         source: 'user_provided',
@@ -160,7 +170,106 @@ export function useTranscript(videoId: string) {
     [saveTranscript, showToast, videoId],
   );
 
+  const fetchOfficialCaptions = useCallback(
+    async (youtubeId?: string): Promise<boolean> => {
+      if (!videoId) return false;
+      if (!isApiConfigured) {
+        const message =
+          'Servidor do MIND não configurado neste build. Para vídeos de terceiros ou offline, cole a transcrição ou importe um arquivo SRT/VTT.';
+        setOfficialNotice({ kind: 'info', message });
+        showToast(message);
+        return false;
+      }
+      const token = await getAccessToken();
+      if (!token) {
+        const message =
+          'Entre na sua conta MIND e conecte o YouTube (OAuth) no Perfil para buscar legendas oficiais de vídeos do seu próprio canal.';
+        setOfficialNotice({ kind: 'info', message });
+        showToast(message);
+        return false;
+      }
+
+      setFetchingOfficial(true);
+      setOfficialNotice(null);
+      try {
+        const targetId = youtubeId ?? (videoId.startsWith('yt-') ? videoId.slice(3) : videoId);
+        const response = await apiRequest<{
+          segments?: TranscriptSegment[];
+          language?: string | null;
+          content?: string;
+          transcript?: { segments?: TranscriptSegment[]; language?: string | null };
+        }>(`/v1/integrations/youtube/captions/${encodeURIComponent(targetId)}`, {
+          method: 'POST',
+          auth: true,
+          body: JSON.stringify({}),
+        });
+
+        const parsedFromContent =
+          typeof response.content === 'string' && response.content.trim()
+            ? parseSubtitles(response.content)?.segments
+            : undefined;
+        const segments = (response.segments ?? response.transcript?.segments ?? parsedFromContent ?? []).filter(
+          (segment) => Boolean(segment?.text?.trim()),
+        );
+
+        if (segments.length === 0) {
+          const message =
+            'Nenhuma legenda oficial disponível via OAuth para este vídeo. Cole a transcrição ou importe um arquivo SRT/VTT.';
+          setOfficialNotice({ kind: 'info', message });
+          showToast(message);
+          return false;
+        }
+
+        const language = response.language ?? response.transcript?.language ?? 'pt-BR';
+        saveTranscript({
+          videoId,
+          source: 'official',
+          language,
+          segments,
+        });
+        const message = `Legenda oficial carregada (${segments.length} trechos).`;
+        setOfficialNotice({ kind: 'success', message });
+        showToast(message);
+        return true;
+      } catch (error) {
+        let message =
+          'Não foi possível buscar a legenda oficial via OAuth. Para vídeos de terceiros, cole a transcrição ou importe um arquivo SRT/VTT.';
+        if (error instanceof ApiError) {
+          if (error.status === 409 || error.code === 'youtube_not_connected') {
+            message =
+              'Conta do YouTube não conectada via OAuth. Conecte sua conta no Perfil ou use "Colar transcrição" / "Importar SRT/VTT".';
+          } else if (
+            error.status === 403 ||
+            error.code === 'captions_forbidden_third_party' ||
+            error.code === 'youtube_caption_forbidden' ||
+            /third.?party|terceiro|owner|permission|forbidden|próprio canal/i.test(error.message)
+          ) {
+            message =
+              'A API oficial do YouTube (captions.download) libera legendas OAuth apenas para vídeos do seu próprio canal. Para vídeos de terceiros, cole a transcrição ou importe um arquivo SRT/VTT.';
+          } else if (error.status === 401) {
+            message = 'Sessão expirada ou não autenticada. Entre na sua conta MIND para usar legendas via OAuth.';
+          } else if (error.code === 'captions_not_found' || error.status === 404 || error.status === 501) {
+            message =
+              'Nenhuma faixa de legenda oficial encontrada para este vídeo via OAuth. Cole a transcrição ou importe um arquivo SRT/VTT.';
+          } else if (error.status === 503 || error.code === 'youtube_captions_unsupported') {
+            message =
+              'Integração OAuth do YouTube não configurada no servidor. Use "Colar transcrição" ou "Importar SRT/VTT".';
+          } else if (error.message) {
+            message = error.message;
+          }
+        }
+        setOfficialNotice({ kind: 'error', message });
+        showToast(message, 'error');
+        return false;
+      } finally {
+        setFetchingOfficial(false);
+      }
+    },
+    [saveTranscript, showToast, videoId],
+  );
+
   const clearTranscript = useCallback(() => {
+    setOfficialNotice(null);
     removeTranscript(videoId);
     showToast('Transcrição removida.');
   }, [removeTranscript, showToast, videoId]);
@@ -169,8 +278,11 @@ export function useTranscript(videoId: string) {
     transcript,
     hasTranscript: transcriptIsUsable(transcript),
     importing,
+    fetchingOfficial,
+    officialNotice,
     importFile,
     importPastedText,
+    fetchOfficialCaptions,
     clearTranscript,
   };
 }

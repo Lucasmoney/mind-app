@@ -5,6 +5,7 @@ import { useEventListener } from 'expo';
 import { VideoView, useVideoPlayer, type SubtitleTrack } from 'expo-video';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
+  AlignLeft,
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
@@ -40,6 +41,7 @@ import { Loader } from '@/components/ui/Loader';
 import { VideoRow } from '@/components/content/VideoCards';
 import { VIDEOS, categoryLabel } from '@/data/demo/catalog';
 import { useVideo } from '@/features/content/useVideo';
+import { useTranscript } from '@/features/ai/useTranscript';
 import { useContentStore } from '@/state/content';
 import { useLibraryStore } from '@/state/library';
 import { useVideosStore } from '@/state/videos';
@@ -503,10 +505,14 @@ function YouTubeEmbed({ youtubeId, embeddable, startAt, fallbackDuration, onProg
 function MindAiTile({
   icon,
   label,
+  subtitle,
+  fullWidth,
   onPress,
 }: {
   icon: React.ReactNode;
   label: string;
+  subtitle?: string;
+  fullWidth?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -514,18 +520,30 @@ function MindAiTile({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={({ pressed }) => [styles.aiTile, { opacity: pressed ? 0.7 : 1 }]}
+      style={({ pressed }) => [
+        styles.aiTile,
+        fullWidth ? styles.aiTileFull : null,
+        { opacity: pressed ? 0.7 : 1 },
+      ]}
     >
       {icon}
-      <Text variant="caption" style={{ fontFamily: fonts.medium }}>{label}</Text>
+      <View style={fullWidth ? { flex: 1 } : undefined}>
+        <Text variant="caption" style={{ fontFamily: fonts.medium }}>{label}</Text>
+        {subtitle ? (
+          <Text variant="caption" color={colors.textMuted} style={{ fontSize: 11, marginTop: 1 }}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
     </Pressable>
   );
 }
 
 export default function PlayerScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, startAt: startAtParam } = useLocalSearchParams<{ id: string; startAt?: string }>();
   const router = useRouter();
   const { video, loading: videoLoading, error: videoError } = useVideo(id);
+  const { hasTranscript, transcript } = useTranscript(id ?? '');
   const recentVideos = useVideosStore((state) => state.videos);
   const contentVideos = useContentStore((state) => state.videos);
 
@@ -539,7 +557,11 @@ export default function PlayerScreen() {
 
   const [descriptionOpen, setDescriptionOpen] = useState(false);
 
-  const startAt = progressEntry?.positionSeconds ?? 0;
+  const parsedStartAt = startAtParam ? Number(startAtParam) : NaN;
+  const startAt =
+    Number.isFinite(parsedStartAt) && parsedStartAt >= 0
+      ? parsedStartAt
+      : (progressEntry?.positionSeconds ?? 0);
   const saved = savedVideos.some((entry) => entry.videoId === id);
   const liked = id ? likedVideoIds.includes(id) : false;
 
@@ -586,6 +608,22 @@ export default function PlayerScreen() {
       tags: video.categoryIds.slice(0, 2),
     });
     router.push({ pathname: '/note/[id]', params: { id: note.id } });
+  };
+
+  const openMindAi = (tab: string) => {
+    if (!video) return;
+    router.push({
+      pathname: '/ai/[videoId]',
+      params: {
+        videoId: video.id,
+        tab,
+        autoRun: '1',
+        title: video.title,
+        channelName: video.channelName,
+        description: video.description,
+        durationSeconds: String(video.durationSeconds || 0),
+      },
+    });
   };
 
   if (!video) {
@@ -714,22 +752,33 @@ export default function PlayerScreen() {
             <MindAiTile
               icon={<FileText size={16} color={colors.textSecondary} strokeWidth={1.5} />}
               label="Resumo"
-              onPress={() => router.push({ pathname: '/ai/[videoId]', params: { videoId: video.id, tab: 'summary' } })}
+              onPress={() => openMindAi('summary')}
             />
             <MindAiTile
               icon={<Network size={16} color={colors.textSecondary} strokeWidth={1.5} />}
               label="Mapa mental"
-              onPress={() => router.push({ pathname: '/ai/[videoId]', params: { videoId: video.id, tab: 'mindmap' } })}
+              onPress={() => openMindAi('mindmap')}
             />
             <MindAiTile
               icon={<Lightbulb size={16} color={colors.textSecondary} strokeWidth={1.5} />}
               label="Explicar melhor"
-              onPress={() => router.push({ pathname: '/ai/[videoId]', params: { videoId: video.id, tab: 'explain' } })}
+              onPress={() => openMindAi('explain')}
             />
             <MindAiTile
               icon={<CheckCircle2 size={16} color={colors.textSecondary} strokeWidth={1.5} />}
               label="Aplicar hoje"
-              onPress={() => router.push({ pathname: '/ai/[videoId]', params: { videoId: video.id, tab: 'apply' } })}
+              onPress={() => openMindAi('apply')}
+            />
+            <MindAiTile
+              fullWidth
+              icon={<AlignLeft size={16} color={hasTranscript ? colors.positive : colors.textSecondary} strokeWidth={1.5} />}
+              label="Transcrição"
+              subtitle={
+                hasTranscript && transcript
+                  ? `${transcript.segments.length} trechos prontos · buscar ou editar`
+                  : 'Colar texto, importar SRT/VTT, capítulos ou OAuth'
+              }
+              onPress={() => openMindAi('transcript')}
             />
           </View>
 
@@ -848,6 +897,13 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 8,
     justifyContent: 'center',
+  },
+  aiTileFull: {
+    width: '100%',
+    minHeight: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
   },
   shortcutRow: {
     flexDirection: 'row',

@@ -19,6 +19,7 @@ export const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 export const GOOGLE_REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
 export const GOOGLE_USERINFO_ENDPOINT = 'https://www.googleapis.com/oauth2/v3/userinfo';
 export const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
+export const YOUTUBE_GOOGLEAPIS_BASE = 'https://youtube.googleapis.com/youtube/v3';
 
 /** Minimum scopes: identity (openid/email/profile) + read-only YouTube. */
 export const GOOGLE_OAUTH_SCOPES = [
@@ -75,6 +76,14 @@ export interface YoutubeListOptions {
   pageToken?: string;
 }
 
+export interface YoutubeCaptionTrack {
+  id: string;
+  language?: string;
+  name?: string;
+  trackKind?: string;
+  isDraft?: boolean;
+}
+
 export type GoogleOAuthErrorCode = 'not_configured' | 'invalid_grant' | 'token_request_failed' | 'network_error';
 
 export class GoogleOAuthError extends Error {
@@ -120,6 +129,8 @@ export interface GoogleOAuthClient {
 export interface YouTubeApiClient {
   listSubscriptions(accessToken: string, options: YoutubeListOptions): Promise<YoutubeSubscriptionPage>;
   listPlaylists(accessToken: string, options: YoutubeListOptions): Promise<YoutubePlaylistPage>;
+  listCaptions?(accessToken: string, videoId: string): Promise<YoutubeCaptionTrack[]>;
+  downloadCaption?(accessToken: string, captionId: string): Promise<string>;
 }
 
 interface TokenResponseBody {
@@ -313,6 +324,18 @@ interface PlaylistsListResponse {
   }[];
 }
 
+interface CaptionsListResponse {
+  items?: {
+    id?: string;
+    snippet?: {
+      language?: string;
+      name?: string;
+      trackKind?: string;
+      isDraft?: boolean;
+    };
+  }[];
+}
+
 interface YouTubeErrorBody {
   error?: { message?: string; errors?: { reason?: string }[] };
 }
@@ -397,6 +420,60 @@ export function createYouTubeApiClient(options: YouTubeApiClientOptions = {}): Y
         });
       }
       return { items, nextPageToken: body.nextPageToken ?? null };
+    },
+
+    async listCaptions(accessToken, videoId) {
+      const url = new URL(`${YOUTUBE_GOOGLEAPIS_BASE}/captions`);
+      url.searchParams.set('part', 'snippet');
+      url.searchParams.set('videoId', videoId);
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw new GoogleApiError('Falha de rede ao falar com o YouTube.', 0, 'network_error');
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as YouTubeErrorBody;
+        const reason = (body.error?.errors ?? []).map((entry) => entry.reason).find(Boolean);
+        throw new GoogleApiError(body.error?.message ?? `YouTube respondeu ${response.status}.`, response.status, reason);
+      }
+      const body = (await response.json()) as CaptionsListResponse;
+      const tracks: YoutubeCaptionTrack[] = [];
+      for (const item of body.items ?? []) {
+        if (!item.id) continue;
+        const snippet = item.snippet;
+        tracks.push({
+          id: item.id,
+          ...(snippet?.language ? { language: snippet.language } : {}),
+          ...(snippet?.name ? { name: snippet.name } : {}),
+          ...(snippet?.trackKind ? { trackKind: snippet.trackKind } : {}),
+          ...(snippet?.isDraft !== undefined ? { isDraft: snippet.isDraft } : {}),
+        });
+      }
+      return tracks;
+    },
+
+    async downloadCaption(accessToken, captionId) {
+      const url = new URL(`${YOUTUBE_GOOGLEAPIS_BASE}/captions/${encodeURIComponent(captionId)}`);
+      url.searchParams.set('tfmt', 'srt');
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          headers: { authorization: `Bearer ${accessToken}`, accept: 'text/plain, */*' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw new GoogleApiError('Falha de rede ao falar com o YouTube.', 0, 'network_error');
+      }
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as YouTubeErrorBody;
+        const reason = (body.error?.errors ?? []).map((entry) => entry.reason).find(Boolean);
+        throw new GoogleApiError(body.error?.message ?? `YouTube respondeu ${response.status}.`, response.status, reason);
+      }
+      return response.text();
     },
   };
 }
