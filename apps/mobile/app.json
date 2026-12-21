@@ -3,7 +3,7 @@
     "name": "MIND",
     "slug": "mind",
     "scheme": "mind",
-    "version": "0.2.5",
+    "version": "0.2.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -50,7 +50,8 @@
       "expo-video",
       "expo-font",
       "expo-sharing",
-      "expo-web-browser"
+      "expo-web-browser",
+      "./plugins/withCleartextTraffic"
     ],
     "experiments": {
       "typedRoutes": true
