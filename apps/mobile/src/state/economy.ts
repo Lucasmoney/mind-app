@@ -1,8 +1,11 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import {
+  CHALLENGES,
   DEFAULT_ECONOMY_CONFIG,
+  KNOWLEDGE_TREE,
   advanceMission,
+  computeAllKnowledgeLevels,
   createEconomyState,
   creditGrant,
   creditReward,
@@ -10,11 +13,17 @@ import {
   generateWeeklyMissions,
   isWatchActivity,
   isYoutubeRestrictedActivity,
+  levelFromXp,
+  levelLabel,
   spendCoins,
+  titleForLevel,
+  type CustomKnowledgeBranch,
   type EconomyErrorReason,
   type EconomyState,
   type EquipmentSlot,
+  type EvolutionEvent,
   type InventoryEntry,
+  type KnowledgeNode,
   type LearningEvidence,
   type LearningEvidenceKind,
   type LedgerEntry,
@@ -22,6 +31,7 @@ import {
   type MissionEvent,
   type MissionMetric,
   type PersonalReward,
+  type PracticalApplication,
   type RewardActivity,
   type RewardEvent,
   type RewardEvidence,
@@ -29,9 +39,13 @@ import {
 } from '@mind/core';
 import { mindStorage } from '@/data/local/storage';
 import { todayKey, uid, weekKey } from '@/lib/format';
-import { DEFAULT_PERSONAL_REWARDS } from '@/data/demo/rpg';
-import { CHALLENGES } from '@mind/core';
-import { pushIndependentReward, pushMissionClaim } from '@/services/syncBridge';
+import { DEFAULT_PERSONAL_REWARDS, EGG_BY_ID, PET_BY_ID } from '@/data/demo/rpg';
+import {
+  pushIndependentReward,
+  pushKnowledgeEvidence,
+  pushMissionClaim,
+  pushShopPurchase,
+} from '@/services/syncBridge';
 import { useProfileStore } from './profile';
 
 const LOCAL_USER = 'local';
@@ -79,6 +93,11 @@ interface EconomyStore {
   missions: Mission[];
   evidence: LearningEvidence[];
   periods: MissionPeriods;
+  applications: PracticalApplication[];
+  customBranches: CustomKnowledgeBranch[];
+  customSubcategories: Record<string, KnowledgeNode[]>;
+  evolutionHistory: EvolutionEvent[];
+  petStyles: Record<string, string>;
   ensureMissions: (now?: Date) => void;
   award: (input: AwardInput) => AwardOutcome;
   claimMission: (missionId: string) => AwardOutcome;
@@ -90,14 +109,40 @@ interface EconomyStore {
     videoId?: string;
     categoryId?: string;
   }) => Mission;
+  createCustomMission: (input: {
+    title: string;
+    description: string;
+    categoryId?: string;
+    target?: number;
+    horizon: 'personal' | 'long_term';
+  }) => Mission;
   completeManualMission: (missionId: string) => void;
   purchase: (input: PurchaseInput) => PurchaseOutcome;
+  hatchEgg: (eggItemId: string) => { ok: boolean; petId?: string; message?: string };
   redeemPersonalReward: (rewardId: string) => PurchaseOutcome;
   addPersonalReward: (title: string, costCoins: number) => void;
   removePersonalReward: (rewardId: string) => void;
   equipItem: (itemId: string, slot: EquipmentSlot) => void;
+  unequipSlot: (slot: EquipmentSlot) => void;
   activatePet: (petId: string) => void;
+  deactivatePet: () => void;
+  setPetStyle: (petId: string, styleId: string) => void;
   addEvidence: (categoryId: string, kind: LearningEvidenceKind, sourceId: string) => void;
+  logApplication: (input: {
+    title: string;
+    categoryId: string;
+    subcategoryId?: string;
+    description: string;
+    result: string;
+    date?: string;
+    relatedContentId?: string;
+    relatedContentTitle?: string;
+  }) => { application: PracticalApplication; awardOutcome: AwardOutcome };
+  removeApplication: (id: string) => void;
+  addCustomCategory: (label: string, description: string) => CustomKnowledgeBranch;
+  removeCustomCategory: (id: string) => void;
+  addCustomSubcategory: (categoryId: string, title: string, summary: string) => KnowledgeNode;
+  removeCustomSubcategory: (categoryId: string, nodeId: string) => void;
   applyRemoteBalance: (balance: { xp: number; coins: number }) => void;
   reconcileRemoteEconomy: (data: {
     xp: number;
@@ -171,8 +216,90 @@ function capLedger(entries: LedgerEntry[]): LedgerEntry[] {
   return entries.slice(0, 600);
 }
 
+function capHistory(events: EvolutionEvent[]): EvolutionEvent[] {
+  return events.slice(0, 300);
+}
+
 function advanceAll(missions: Mission[], event: MissionEvent): Mission[] {
   return missions.map((mission) => advanceMission(mission, event).mission);
+}
+
+function branchLabelFor(categoryId: string, customBranches: readonly CustomKnowledgeBranch[]): string {
+  return (
+    KNOWLEDGE_TREE.find((branch) => branch.id === categoryId)?.label ??
+    customBranches.find((branch) => branch.id === categoryId)?.label ??
+    categoryId
+  );
+}
+
+function branchLevelFor(
+  evidence: readonly LearningEvidence[],
+  customBranches: readonly CustomKnowledgeBranch[],
+  categoryId: string,
+  now: string,
+): number {
+  const levels = computeAllKnowledgeLevels(evidence, customBranches, now);
+  return levels.find((item) => item.categoryId === categoryId)?.level ?? 1;
+}
+
+function buildProgressionEvents(params: {
+  prevXp: number;
+  nextXp: number;
+  categoryId?: string;
+  prevEvidence: readonly LearningEvidence[];
+  nextEvidence: readonly LearningEvidence[];
+  customBranches: readonly CustomKnowledgeBranch[];
+  occurredAt: string;
+}): { events: EvolutionEvent[]; newTitle?: string } {
+  const events: EvolutionEvent[] = [];
+  const prevLevel = levelFromXp(params.prevXp).level;
+  const nextLevel = levelFromXp(params.nextXp).level;
+  const prevTitle = titleForLevel(prevLevel);
+  const nextTitle = titleForLevel(nextLevel);
+
+  if (nextLevel > prevLevel) {
+    events.push({
+      id: uid('evo'),
+      kind: 'level_up',
+      title: `Nível ${nextLevel}`,
+      subtitle: `Você alcançou o nível ${nextLevel}.`,
+      level: nextLevel,
+      occurredAt: params.occurredAt,
+    });
+  }
+
+  if (nextTitle !== prevTitle) {
+    events.push({
+      id: uid('evo'),
+      kind: 'title_unlocked',
+      title: nextTitle,
+      subtitle: `Novo título desbloqueado: ${nextTitle}.`,
+      level: nextLevel,
+      occurredAt: params.occurredAt,
+    });
+  }
+
+  if (params.categoryId) {
+    const prevBranch = branchLevelFor(params.prevEvidence, params.customBranches, params.categoryId, params.occurredAt);
+    const nextBranch = branchLevelFor(params.nextEvidence, params.customBranches, params.categoryId, params.occurredAt);
+    if (nextBranch > prevBranch) {
+      const label = branchLabelFor(params.categoryId, params.customBranches);
+      events.push({
+        id: uid('evo'),
+        kind: 'branch_level_up',
+        title: `${label} · Nível ${nextBranch}`,
+        subtitle: `${levelLabel(nextBranch)} em ${label}.`,
+        level: nextBranch,
+        categoryId: params.categoryId,
+        occurredAt: params.occurredAt,
+      });
+    }
+  }
+
+  return {
+    events,
+    ...(nextLevel > prevLevel ? { newTitle: nextTitle } : {}),
+  };
 }
 
 export const useEconomyStore = create<EconomyStore>()(
@@ -186,6 +313,11 @@ export const useEconomyStore = create<EconomyStore>()(
       missions: [],
       evidence: [],
       periods: { daily: '', weekly: '' },
+      applications: [],
+      customBranches: [],
+      customSubcategories: {},
+      evolutionHistory: [],
+      petStyles: {},
 
       ensureMissions: (now = new Date()) => {
         const daily = todayKey(now);
@@ -249,6 +381,10 @@ export const useEconomyStore = create<EconomyStore>()(
               ]
             : [];
 
+        const prevXp = get().economy.xp;
+        const prevEvidence = get().evidence;
+        const nextEvidence = [...evidence, ...prevEvidence];
+
         const metric = MISSION_METRIC_BY_ACTIVITY[input.activity];
         const missions = metric
           ? advanceAll(get().missions, {
@@ -259,12 +395,27 @@ export const useEconomyStore = create<EconomyStore>()(
             })
           : get().missions;
 
+        const { events: progressionEvents, newTitle } = buildProgressionEvents({
+          prevXp,
+          nextXp: result.state.xp,
+          ...(input.categoryId ? { categoryId: input.categoryId } : {}),
+          prevEvidence,
+          nextEvidence,
+          customBranches: get().customBranches,
+          occurredAt,
+        });
+
         set({
           economy: result.state,
           ledger: capLedger([...ledger, ...get().ledger]),
-          evidence: [...evidence, ...get().evidence],
+          evidence: nextEvidence,
           missions,
+          evolutionHistory: capHistory([...progressionEvents, ...get().evolutionHistory]),
         });
+
+        if (newTitle) {
+          useProfileStore.getState().setTitle(newTitle);
+        }
 
         if (input.contentId) {
           void pushIndependentReward(input.activity, input.contentId, (balance) =>
@@ -286,6 +437,7 @@ export const useEconomyStore = create<EconomyStore>()(
         if (mission.claimedAt) return { ok: false, message: 'Recompensa já resgatada.' };
 
         const occurredAt = new Date().toISOString();
+        const prevXp = get().economy.xp;
         const grant = creditGrant(get().economy, {
           key: `mission:${mission.id}`,
           xp: mission.xpReward,
@@ -293,6 +445,15 @@ export const useEconomyStore = create<EconomyStore>()(
           occurredAt,
         });
         if (!grant.ok) return { ok: false, message: 'Esta recompensa já foi resgatada.' };
+
+        const { events: progressionEvents, newTitle } = buildProgressionEvents({
+          prevXp,
+          nextXp: grant.state.xp,
+          prevEvidence: get().evidence,
+          nextEvidence: get().evidence,
+          customBranches: get().customBranches,
+          occurredAt,
+        });
 
         set({
           economy: grant.state,
@@ -309,7 +470,11 @@ export const useEconomyStore = create<EconomyStore>()(
             }),
             ...get().ledger,
           ]),
+          evolutionHistory: capHistory([...progressionEvents, ...get().evolutionHistory]),
         });
+        if (newTitle) {
+          useProfileStore.getState().setTitle(newTitle);
+        }
         void pushMissionClaim(missionId, (balance) => get().applyRemoteBalance(balance));
         return { ok: true, granted: grant.granted };
       },
@@ -357,6 +522,25 @@ export const useEconomyStore = create<EconomyStore>()(
         return mission;
       },
 
+      createCustomMission: (input) => {
+        const isLongTerm = input.horizon === 'long_term';
+        const mission: Mission = {
+          id: uid(isLongTerm ? 'mission-challenge-custom' : 'mission-custom'),
+          title: input.title.trim(),
+          description: input.description.trim(),
+          kind: isLongTerm ? 'challenge' : 'custom',
+          metric: isLongTerm ? 'project' : 'apply',
+          target: Math.max(1, Math.round(input.target ?? 1)),
+          progress: 0,
+          xpReward: isLongTerm ? 80 : 35,
+          coinReward: isLongTerm ? 40 : 15,
+          createdAt: new Date().toISOString(),
+          progressContexts: input.categoryId ? [input.categoryId] : [],
+        };
+        set({ missions: [mission, ...get().missions] });
+        return mission;
+      },
+
       completeManualMission: (missionId) => {
         const now = new Date().toISOString();
         const missions = get().missions.map((mission) =>
@@ -368,7 +552,14 @@ export const useEconomyStore = create<EconomyStore>()(
       },
 
       purchase: (input) => {
-        const purchaseKey = input.kind === 'potion' ? `${input.itemId}:${Date.now()}` : input.itemId;
+        if (
+          input.kind !== 'potion' &&
+          get().inventory.some((entry) => entry.itemId === input.itemId && entry.quantity > 0)
+        ) {
+          return { ok: false, message: 'Você já possui este item.' };
+        }
+        const purchaseKey =
+          input.kind === 'potion' || input.kind === 'egg' ? `${input.itemId}:${Date.now()}` : input.itemId;
         const result = spendCoins(get().economy, input.cost, purchaseKey);
         if (!result.ok) {
           return {
@@ -406,7 +597,84 @@ export const useEconomyStore = create<EconomyStore>()(
             ...get().ledger,
           ]),
         });
+        void pushShopPurchase(
+          { itemId: input.itemId, kind: input.kind, cost: input.cost, name: input.name },
+          (balance) => get().applyRemoteBalance(balance),
+        );
         return { ok: true };
+      },
+
+      hatchEgg: (eggItemId) => {
+        const eggEntry = get().inventory.find(
+          (entry) => entry.itemId === eggItemId && entry.kind === 'egg' && entry.quantity > 0,
+        );
+        if (!eggEntry) return { ok: false, message: 'Você não possui este ovo.' };
+
+        const eggDef = EGG_BY_ID[eggItemId];
+        if (!eggDef) return { ok: false, message: 'Ovo não encontrado.' };
+
+        const nowIso = new Date().toISOString();
+        const petId = eggDef.hatchesIntoPetId;
+        const petDef = PET_BY_ID[petId];
+        const ownsPet = get().inventory.some((entry) => entry.itemId === petId && entry.kind === 'pet');
+
+        const remainingInventory = get()
+          .inventory.map((entry) =>
+            entry.itemId === eggItemId ? { ...entry, quantity: entry.quantity - 1 } : entry,
+          )
+          .filter((entry) => entry.quantity > 0);
+
+        if (ownsPet) {
+          const bonusCoins = Math.max(10, Math.round(eggDef.priceCoins * 0.5));
+          const grant = creditGrant(get().economy, {
+            key: `hatch-dup:${eggItemId}:${Date.now()}`,
+            xp: 0,
+            coins: bonusCoins,
+            occurredAt: nowIso,
+          });
+          const nextEconomy = grant.ok ? grant.state : get().economy;
+          set({
+            economy: nextEconomy,
+            inventory: remainingInventory,
+            ledger: grant.ok
+              ? capLedger([
+                  ...makeLedger(nextEconomy, {
+                    xp: 0,
+                    coins: bonusCoins,
+                    source: 'admin_adjustment',
+                    sourceId: `hatch:${eggItemId}`,
+                    createdAt: nowIso,
+                  }),
+                  ...get().ledger,
+                ])
+              : get().ledger,
+          });
+          return {
+            ok: true,
+            petId,
+            message: `Você já possui ${petDef?.name ?? 'este mascote'}. Convertido em +${bonusCoins} moedas.`,
+          };
+        }
+
+        const hatchedEntry: InventoryEntry = {
+          itemId: petId,
+          kind: 'pet',
+          quantity: 1,
+          acquiredAt: nowIso,
+          equipped: false,
+        };
+        const event: EvolutionEvent = {
+          id: uid('evo'),
+          kind: 'achievement',
+          title: `${petDef?.name ?? petId} nasceu`,
+          subtitle: `Chocado de ${eggDef.name}.`,
+          occurredAt: nowIso,
+        };
+        set({
+          inventory: [hatchedEntry, ...remainingInventory],
+          evolutionHistory: capHistory([event, ...get().evolutionHistory]),
+        });
+        return { ok: true, petId, message: `${petDef?.name ?? 'Mascote'} nasceu!` };
       },
 
       redeemPersonalReward: (rewardId) => {
@@ -467,6 +735,16 @@ export const useEconomyStore = create<EconomyStore>()(
         useProfileStore.getState().equip(slot, itemId);
       },
 
+      unequipSlot: (slot) => {
+        set({
+          inventory: get().inventory.map((entry) => {
+            if (entry.kind !== 'equipment' || entry.slot !== slot) return entry;
+            return { ...entry, equipped: false };
+          }),
+        });
+        useProfileStore.getState().equip(slot, undefined);
+      },
+
       activatePet: (petId) => {
         set({
           inventory: get().inventory.map((entry) =>
@@ -476,13 +754,153 @@ export const useEconomyStore = create<EconomyStore>()(
         useProfileStore.getState().setActivePet(petId);
       },
 
-      addEvidence: (categoryId, kind, sourceId) =>
+      deactivatePet: () => {
         set({
-          evidence: [
-            { id: uid('evidence'), categoryId, kind, sourceId, createdAt: new Date().toISOString() },
-            ...get().evidence,
-          ],
-        }),
+          inventory: get().inventory.map((entry) =>
+            entry.kind === 'pet' ? { ...entry, equipped: false } : entry,
+          ),
+        });
+        useProfileStore.getState().setActivePet(undefined);
+      },
+
+      setPetStyle: (petId, styleId) => {
+        set({
+          petStyles: {
+            ...get().petStyles,
+            [petId]: styleId,
+          },
+        });
+      },
+
+      addEvidence: (categoryId, kind, sourceId) => {
+        const occurredAt = new Date().toISOString();
+        const prevEvidence = get().evidence;
+        const nextEvidence: LearningEvidence[] = [
+          { id: uid('evidence'), categoryId, kind, sourceId, createdAt: occurredAt },
+          ...prevEvidence,
+        ];
+        const { events: progressionEvents } = buildProgressionEvents({
+          prevXp: get().economy.xp,
+          nextXp: get().economy.xp,
+          categoryId,
+          prevEvidence,
+          nextEvidence,
+          customBranches: get().customBranches,
+          occurredAt,
+        });
+        set({
+          evidence: nextEvidence,
+          evolutionHistory: capHistory([...progressionEvents, ...get().evolutionHistory]),
+        });
+      },
+
+      logApplication: (input) => {
+        const nowIso = new Date().toISOString();
+        const application: PracticalApplication = {
+          id: uid('app'),
+          title: input.title.trim(),
+          categoryId: input.categoryId,
+          ...(input.subcategoryId ? { subcategoryId: input.subcategoryId } : {}),
+          description: input.description.trim(),
+          result: input.result.trim(),
+          date: input.date ?? nowIso,
+          ...(input.relatedContentId ? { relatedContentId: input.relatedContentId } : {}),
+          ...(input.relatedContentTitle ? { relatedContentTitle: input.relatedContentTitle } : {}),
+          createdAt: nowIso,
+        };
+
+        set({ applications: [application, ...get().applications] });
+
+        const awardOutcome = get().award({
+          activity: 'apply',
+          contentId: application.id,
+          categoryId: input.categoryId,
+          occurredAt: nowIso,
+        });
+
+        const hasEvidence = get().evidence.some(
+          (item) => item.kind === 'application' && item.sourceId === application.id,
+        );
+        if (!hasEvidence) {
+          get().addEvidence(input.categoryId, 'application', application.id);
+        }
+
+        const appEvent: EvolutionEvent = {
+          id: uid('evo'),
+          kind: 'application',
+          title: application.title,
+          subtitle: application.result || application.description,
+          categoryId: application.categoryId,
+          occurredAt: nowIso,
+        };
+        set({
+          evolutionHistory: capHistory([appEvent, ...get().evolutionHistory]),
+        });
+
+        void pushKnowledgeEvidence(input.categoryId, 'application', application.id);
+
+        return { application, awardOutcome };
+      },
+
+      removeApplication: (id) => {
+        set({ applications: get().applications.filter((item) => item.id !== id) });
+      },
+
+      addCustomCategory: (label, description) => {
+        const trimmedLabel = label.trim();
+        const slug =
+          trimmedLabel
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'area';
+        const branch: CustomKnowledgeBranch = {
+          id: uid(`custom-${slug}`),
+          label: trimmedLabel,
+          description: description.trim(),
+          nodes: [],
+          isCustom: true,
+          createdAt: new Date().toISOString(),
+        };
+        set({ customBranches: [...get().customBranches, branch] });
+        return branch;
+      },
+
+      removeCustomCategory: (id) => {
+        const nextSubs = { ...get().customSubcategories };
+        delete nextSubs[id];
+        set({
+          customBranches: get().customBranches.filter((branch) => branch.id !== id),
+          customSubcategories: nextSubs,
+        });
+      },
+
+      addCustomSubcategory: (categoryId, title, summary) => {
+        const node: KnowledgeNode = {
+          id: uid(`sub-${categoryId}`),
+          title: title.trim(),
+          summary: summary.trim(),
+        };
+        const existing = get().customSubcategories[categoryId] ?? [];
+        set({
+          customSubcategories: {
+            ...get().customSubcategories,
+            [categoryId]: [...existing, node],
+          },
+        });
+        return node;
+      },
+
+      removeCustomSubcategory: (categoryId, nodeId) => {
+        const existing = get().customSubcategories[categoryId] ?? [];
+        set({
+          customSubcategories: {
+            ...get().customSubcategories,
+            [categoryId]: existing.filter((node) => node.id !== nodeId),
+          },
+        });
+      },
 
       applyRemoteBalance: (balance) =>
         set((state) => ({
@@ -525,8 +943,29 @@ export const useEconomyStore = create<EconomyStore>()(
           missions: [],
           evidence: [],
           periods: { daily: '', weekly: '' },
+          applications: [],
+          customBranches: [],
+          customSubcategories: {},
+          evolutionHistory: [],
+          petStyles: {},
         }),
     }),
-    { name: 'mind.economy', storage: mindStorage, version: 1 },
+    {
+      name: 'mind.economy',
+      storage: mindStorage,
+      version: 1,
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Partial<EconomyStore>;
+        return {
+          ...currentState,
+          ...persisted,
+          applications: persisted.applications ?? currentState.applications,
+          customBranches: persisted.customBranches ?? currentState.customBranches,
+          customSubcategories: persisted.customSubcategories ?? currentState.customSubcategories,
+          evolutionHistory: persisted.evolutionHistory ?? currentState.evolutionHistory,
+          petStyles: persisted.petStyles ?? currentState.petStyles,
+        };
+      },
+    },
   ),
 );

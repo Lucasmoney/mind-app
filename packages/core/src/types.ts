@@ -335,7 +335,17 @@ export interface LedgerEntry {
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
-export type EquipmentSlot = 'head' | 'armor' | 'cape' | 'weapon' | 'shield' | 'ring' | 'amulet';
+export type EquipmentSlot =
+  | 'head'
+  | 'armor'
+  | 'cape'
+  | 'weapon'
+  | 'shield'
+  | 'ring'
+  | 'amulet'
+  | 'book'
+  | 'accessory'
+  | 'special';
 
 export interface Equipment {
   id: Id;
@@ -345,6 +355,8 @@ export interface Equipment {
   description: string;
   priceCoins: number;
   artKey: string;
+  unlockCondition?: string;
+  minLevel?: number;
 }
 
 export interface Pet {
@@ -416,6 +428,29 @@ export interface KnowledgeLevel {
   level: number;
   evidencePoints: number;
   updatedAt: ISODate;
+}
+
+export interface PracticalApplication {
+  id: Id;
+  title: string;
+  categoryId: string;
+  subcategoryId?: string;
+  description: string;
+  result: string;
+  date: ISODate;
+  relatedContentId?: Id;
+  relatedContentTitle?: string;
+  createdAt: ISODate;
+}
+
+export interface EvolutionEvent {
+  id: Id;
+  kind: 'level_up' | 'title_unlocked' | 'branch_level_up' | 'application' | 'achievement';
+  title: string;
+  subtitle: string;
+  level?: number;
+  categoryId?: string;
+  occurredAt: ISODate;
 }
 
 /* -------------------------------------------------------------------------- */

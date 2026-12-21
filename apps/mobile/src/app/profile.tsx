@@ -2,7 +2,13 @@ import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Check, ChevronRight, Lock, Settings, ShoppingBag, Swords } from 'lucide-react-native';
-import { computeKnowledgeLevels, levelFromXp, levelLabel } from '@mind/core';
+import {
+  KNOWLEDGE_TREE,
+  computeAllKnowledgeLevels,
+  levelFromXp,
+  levelLabel,
+  titleForLevel,
+} from '@mind/core';
 import { colors, radius, space } from '@/design/tokens';
 import { Screen } from '@/components/ui/Screen';
 import { Text } from '@/components/ui/Text';
@@ -26,13 +32,14 @@ export default function ProfileScreen() {
   const router = useRouter();
   const displayName = useProfileStore((state) => state.displayName);
   const setDisplayName = useProfileStore((state) => state.setDisplayName);
-  const title = useProfileStore((state) => state.title);
   const equipped = useProfileStore((state) => state.equipped);
   const activePetId = useProfileStore((state) => state.activePetId);
   const coins = useEconomyStore((state) => state.economy.coins);
   const xp = useEconomyStore((state) => state.economy.xp);
   const inventory = useEconomyStore((state) => state.inventory);
   const evidence = useEconomyStore((state) => state.evidence);
+  const customBranches = useEconomyStore((state) => state.customBranches);
+  const petStyles = useEconomyStore((state) => state.petStyles);
   const equipItem = useEconomyStore((state) => state.equipItem);
   const activatePet = useEconomyStore((state) => state.activatePet);
   const progress = useLibraryStore((state) => state.progress);
@@ -47,8 +54,13 @@ export default function ProfileScreen() {
   const [editing, setEditing] = useState(false);
 
   const level = useMemo(() => levelFromXp(xp), [xp]);
-  const levels = useMemo(() => computeKnowledgeLevels(evidence, new Date().toISOString()), [evidence]);
+  const evolutionaryTitle = useMemo(() => titleForLevel(level.level), [level.level]);
+  const levels = useMemo(
+    () => computeAllKnowledgeLevels(evidence, customBranches, new Date().toISOString()),
+    [evidence, customBranches],
+  );
   const pet = activePetId ? PET_BY_ID[activePetId] : undefined;
+  const activePetStyle = activePetId ? petStyles[activePetId] : undefined;
   const equipmentOwned = inventory.filter((item) => item.kind === 'equipment');
   const petsOwned = inventory.filter((item) => item.kind === 'pet');
   const applied = evidence.filter((item) => item.kind === 'application' || item.kind === 'project').length;
@@ -70,23 +82,51 @@ export default function ProfileScreen() {
 
   const topBranches = [...levels].sort((a, b) => b.evidencePoints - a.evidencePoints).slice(0, 3);
 
+  const branchLabel = (categoryId: string) =>
+    KNOWLEDGE_TREE.find((branch) => branch.id === categoryId)?.label ??
+    customBranches.find((branch) => branch.id === categoryId)?.label ??
+    categoryLabel(categoryId);
+
   return (
     <Screen>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <IconButton accessibilityLabel="Voltar" icon={<ArrowLeft size={21} color={colors.text} strokeWidth={1.5} />} onPress={() => router.back()} />
+        <IconButton
+          accessibilityLabel="Voltar"
+          icon={<ArrowLeft size={21} color={colors.text} strokeWidth={1.5} />}
+          onPress={() => router.back()}
+        />
         <Text variant="caption" color={colors.textMuted}>Perfil & RPG</Text>
-        <IconButton accessibilityLabel="Configurações" icon={<Settings size={19} color={colors.textSecondary} strokeWidth={1.5} />} onPress={() => router.push('/settings')} />
+        <IconButton
+          accessibilityLabel="Configurações"
+          icon={<Settings size={19} color={colors.textSecondary} strokeWidth={1.5} />}
+          onPress={() => router.push('/settings')}
+        />
       </View>
 
       <View style={{ alignItems: 'center', gap: 4, marginTop: 4 }}>
-        <CharacterPortrait size={190} equipped={equipped} pet={pet?.species} />
+        <Pressable
+          onPress={() => router.push('/character')}
+          accessibilityRole="button"
+          accessibilityLabel="Ver personagem completo"
+          style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
+        >
+          <CharacterPortrait
+            size={190}
+            level={level.level}
+            equipped={equipped}
+            pet={pet?.species}
+            petStyle={activePetStyle}
+          />
+        </Pressable>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
           <Text variant="heading">{displayName}</Text>
           <Pressable onPress={() => setEditing((value) => !value)} hitSlop={8} accessibilityLabel="Editar nome">
             <Text variant="caption" color={colors.textMuted}>editar</Text>
           </Pressable>
         </View>
-        <Text variant="caption" color={colors.textMuted}>Nível {String(level.level).padStart(2, '0')} · {title}</Text>
+        <Text variant="caption" color={colors.textMuted}>
+          Nível {String(level.level).padStart(2, '0')} · {evolutionaryTitle}
+        </Text>
         <View style={{ width: '100%', marginTop: 12, gap: 6 }}>
           <ProgressBar progress={level.progress} height={3} />
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
@@ -181,7 +221,7 @@ export default function ProfileScreen() {
         {topBranches.map((item) => (
           <View key={item.categoryId} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: item.level > 1 ? colors.text : colors.lineStrong }} />
-            <Text variant="small" style={{ flex: 1 }}>{categoryLabel(item.categoryId)}</Text>
+            <Text variant="small" style={{ flex: 1 }}>{branchLabel(item.categoryId)}</Text>
             <Text variant="caption" color={colors.textMuted}>Nível {item.level} · {levelLabel(item.level)}</Text>
           </View>
         ))}
@@ -207,6 +247,30 @@ export default function ProfileScreen() {
             </View>
           );
         })}
+      </View>
+
+      <View style={{ marginTop: space.xxl }}>
+        <Text variant="micro" color={colors.textMuted} style={{ marginBottom: 6 }}>ATALHOS</Text>
+        {[
+          { label: 'Ver inventário', route: '/inventory' as const },
+          { label: 'Gerenciar mascotes', route: '/pets' as const },
+          { label: 'Histórico de evolução', route: '/evolution' as const },
+          { label: 'Análise de evolução', route: '/analytics' as const },
+        ].map((link, index) => (
+          <Pressable
+            key={link.route}
+            onPress={() => router.push(link.route)}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.quietLink,
+              index === 0 ? { borderTopWidth: 1, borderTopColor: colors.line } : null,
+              { opacity: pressed ? 0.65 : 1 },
+            ]}
+          >
+            <Text variant="small" color={colors.textSecondary}>{link.label}</Text>
+            <ChevronRight size={14} color={colors.textMuted} />
+          </Pressable>
+        ))}
       </View>
 
       <View style={{ marginTop: space.xxl, gap: 8 }}>
@@ -235,5 +299,13 @@ const styles = {
     borderWidth: 1,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
+  },
+  quietLink: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'space-between' as const,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
   },
 };

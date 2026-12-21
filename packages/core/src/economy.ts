@@ -362,3 +362,37 @@ export function levelFromXp(totalXp: number, config: EconomyConfig = DEFAULT_ECO
     totalXp: Math.max(0, Math.floor(totalXp)),
   };
 }
+
+export interface EvolutionTier {
+  minLevel: number;
+  title: string;
+  stage: number;
+  description: string;
+}
+
+export const EVOLUTION_TITLES: readonly EvolutionTier[] = [
+  { minLevel: 1, title: 'Aprendiz', stage: 1, description: 'Primeiros passos no estudo intencional.' },
+  { minLevel: 3, title: 'Explorador', stage: 2, description: 'Mapeia áreas distintas com curiosidade ativa.' },
+  { minLevel: 5, title: 'Observador', stage: 2, description: 'Transforma consumo em notas e conexões claras.' },
+  { minLevel: 8, title: 'Pesquisador', stage: 3, description: 'Aprofunda conceitos e testa hipóteses com método.' },
+  { minLevel: 12, title: 'Estrategista', stage: 4, description: 'Converte conhecimento em decisões e projetos reais.' },
+  { minLevel: 16, title: 'Intelectual', stage: 4, description: 'Domina múltiplas áreas com síntese própria.' },
+  { minLevel: 22, title: 'Mestre do Conhecimento', stage: 5, description: 'Repertório sólido refletido em prática contínua.' },
+] as const;
+
+export function evolutionTierForLevel(level: number): EvolutionTier {
+  const safeLevel = Math.max(1, Math.floor(level));
+  let current: EvolutionTier = EVOLUTION_TITLES[0]!;
+  for (const tier of EVOLUTION_TITLES) {
+    if (safeLevel >= tier.minLevel) current = tier;
+  }
+  return current;
+}
+
+export function titleForLevel(level: number): string {
+  return evolutionTierForLevel(level).title;
+}
+
+export function characterStageForLevel(level: number): number {
+  return evolutionTierForLevel(level).stage;
+}

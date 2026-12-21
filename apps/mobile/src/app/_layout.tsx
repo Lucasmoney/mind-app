@@ -76,6 +76,14 @@ export default function RootLayout() {
         <Stack.Screen name="google" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="youtube-connect" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="my-channels" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="character" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="evolution" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="applications" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="inventory" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="pets" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="analytics" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="knowledge/[id]" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="stats/[metric]" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <ToastHost />
       <UpdateHost />

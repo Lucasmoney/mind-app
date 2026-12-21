@@ -1,6 +1,7 @@
 import {
   isWatchActivity,
   isYoutubeRestrictedActivity,
+  type LearningEvidenceKind,
   type MindMap,
   type MindMapEdge,
   type MindMapNode,
@@ -258,5 +259,42 @@ export async function pushMissionClaim(
     if (response.balance && onBalance) onBalance(response.balance);
   } catch {
     // Silent fallback.
+  }
+}
+
+export async function pushShopPurchase(
+  input: { itemId: string; kind: string; cost: number; name: string },
+  onBalance?: (balance: { xp: number; coins: number }) => void,
+): Promise<void> {
+  if (!(await canSyncWithBackend())) return;
+  try {
+    const response = await apiRequest<{ balance?: { xp: number; coins: number } }>('/v1/economy/purchase', {
+      method: 'POST',
+      body: JSON.stringify({
+        itemId: input.itemId,
+        kind: input.kind,
+        cost: input.cost,
+        name: input.name,
+      }),
+    });
+    if (response?.balance && onBalance) onBalance(response.balance);
+  } catch {
+    // Offline-first: keep local SQLite state intact.
+  }
+}
+
+export async function pushKnowledgeEvidence(
+  categoryId: string,
+  kind: LearningEvidenceKind,
+  sourceId: string,
+): Promise<void> {
+  if (!(await canSyncWithBackend())) return;
+  try {
+    await apiRequest('/v1/knowledge/evidence', {
+      method: 'POST',
+      body: JSON.stringify({ categoryId, kind, sourceId }),
+    });
+  } catch {
+    // Offline-first: keep local SQLite state intact.
   }
 }
